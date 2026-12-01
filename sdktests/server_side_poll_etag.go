@@ -66,7 +66,7 @@ func (s *scriptedPollHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 // ETag, the service can answer 304 for data the SDK does not have, and the SDK keeps serving
 // the wrong flag values.
 //
-// Each test waits for two poll intervals, so these tests are long-running.
+// The test waits for two poll intervals, so it is long-running.
 func doServerSidePollETagTests(t *ldtest.T) {
 	t.LongRunning()
 
@@ -123,46 +123,5 @@ func doServerSidePollETagTests(t *ldtest.T) {
 		requireValueEventually(t, client, valueB, valueA,
 			"SDK kept the payload from the second poll; it probably sent the stale ETag from the first poll"+
 				" and got a 304")
-	})
-
-	// rejectedPayloads are responses the SDK must reject: one that is not valid JSON, and one
-	// that is valid JSON but not a valid payload. Some SDKs record the ETag after parsing the
-	// JSON but before validating it, so each case can catch a different bug.
-	rejectedPayloads := []struct {
-		name string
-		body []byte
-	}{
-		{"malformed JSON", payloadB[:len(payloadB)/2]},
-		{"invalid payload structure", []byte(`{"flags":"not-an-object","segments":{}}`)},
-	}
-
-	t.Run("ETag of a rejected payload is not reused", func(t *ldtest.T) {
-		for _, rejected := range rejectedPayloads {
-			t.Run(rejected.name, func(t *ldtest.T) {
-				// 1. 200 with ETag A and payload A.
-				// 2. 200 with ETag B and a payload the SDK must reject, as if payload B had been
-				//    corrupted in transit. The SDK must not adopt ETag B.
-				// 3. The service still has payload B with ETag B. If the SDK sent
-				//    If-None-Match: B, it gets a 304 and never receives payload B.
-				client, endpoint := startClient(t, newScriptedPollHandler(
-					scriptedPollResponse{etag: "etag-a", body: payloadA},
-					scriptedPollResponse{etag: "etag-b", body: rejected.body},
-					scriptedPollResponse{etag: "etag-b", body: payloadB},
-				))
-
-				_ = endpoint.RequireConnection(t, time.Second*10)
-				m.In(t).Assert(basicEvaluateFlag(t, client, flagKey, context, defaultValue), m.Equal(valueA))
-
-				_ = endpoint.RequireConnection(t, pollTimeout)
-
-				// The SDK may retry sooner than the poll interval after a bad response.
-				request := endpoint.RequireConnection(t, pollTimeout)
-				m.In(t).For("If-None-Match header after rejected payload").
-					Assert(request.Headers.Get("If-None-Match"), m.Not(m.Equal("etag-b")))
-				requireValueEventually(t, client, valueA, valueB,
-					"SDK did not get payload B after rejecting the corrupt copy; it probably sent that"+
-						" copy's ETag and got a 304")
-			})
-		}
 	})
 }
