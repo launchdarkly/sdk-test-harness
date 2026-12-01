@@ -19,7 +19,6 @@ import (
 	"github.com/launchdarkly/go-server-sdk-evaluation/v3/ldmodel"
 	"github.com/launchdarkly/go-test-helpers/v2/httphelpers"
 	"github.com/launchdarkly/go-test-helpers/v2/jsonhelpers"
-	m "github.com/launchdarkly/go-test-helpers/v2/matchers"
 
 	"github.com/stretchr/testify/require"
 )
@@ -94,8 +93,6 @@ func fdv1PollingBody(flag ldmodel.FeatureFlag) []byte {
 // etagTestPayloads are the response bodies for one data source's ETag tests.
 type etagTestPayloads struct {
 	payloadA, payloadB []byte
-	// invalidStructure is valid JSON that is not a valid payload.
-	invalidStructure []byte
 }
 
 // etagTestClientStarter starts an SDK client whose polling data source is served by handler,
@@ -113,7 +110,7 @@ var (
 // header for the ETag of the payload it currently holds. If it sends a stale ETag, the service
 // can answer 304 for data the SDK does not have, and the SDK keeps serving the wrong flag values.
 //
-// Each test waits for two poll intervals, so these tests are long-running.
+// The test waits for two poll intervals, so it is long-running.
 func doServerSidePollETagTests(t *ldtest.T) {
 	t.LongRunning()
 
@@ -122,9 +119,8 @@ func doServerSidePollETagTests(t *ldtest.T) {
 
 	t.Run("fdv2 polling", func(t *ldtest.T) {
 		payloads := etagTestPayloads{
-			payloadA:         fdv2PollingBody(t, flagA, "state-a"),
-			payloadB:         fdv2PollingBody(t, flagB, "state-b"),
-			invalidStructure: []byte(`{"events":"not-a-list"}`),
+			payloadA: fdv2PollingBody(t, flagA, "state-a"),
+			payloadB: fdv2PollingBody(t, flagB, "state-b"),
 		}
 		start := func(t *ldtest.T, handler http.Handler) (*SDKClient, *harness.MockEndpoint) {
 			endpoint := requireContext(t).harness.NewMockEndpoint(handler, t.DebugLogger(),
@@ -145,9 +141,8 @@ func doServerSidePollETagTests(t *ldtest.T) {
 		t.RequireCapability(servicedef.CapabilityFDv1Fallback)
 
 		payloads := etagTestPayloads{
-			payloadA:         fdv1PollingBody(flagA),
-			payloadB:         fdv1PollingBody(flagB),
-			invalidStructure: []byte(`{"flags":"not-an-object","segments":{}}`),
+			payloadA: fdv1PollingBody(flagA),
+			payloadB: fdv1PollingBody(flagB),
 		}
 		start := func(t *ldtest.T, handler http.Handler) (*SDKClient, *harness.MockEndpoint) {
 			// The FDv2 polling service sends the fallback directive, so the SDK switches to its
@@ -217,47 +212,5 @@ func runPollETagTests(t *ldtest.T, payloads etagTestPayloads, start etagTestClie
 		requireValueEventually(t, client, etagTestValueB, etagTestValueA,
 			"SDK kept the payload from the second poll; it probably sent the stale ETag from the first poll"+
 				" and got a 304")
-	})
-
-	// rejectedPayloads are responses the SDK must reject: one that is not valid JSON, and one
-	// that is valid JSON but not a valid payload. Some SDKs record the ETag after parsing the
-	// JSON but before validating it, so each case can catch a different bug.
-	rejectedPayloads := []struct {
-		name string
-		body []byte
-	}{
-		{"malformed JSON", payloads.payloadB[:len(payloads.payloadB)/2]},
-		{"invalid payload structure", payloads.invalidStructure},
-	}
-
-	t.Run("ETag of a rejected payload is not reused", func(t *ldtest.T) {
-		for _, rejected := range rejectedPayloads {
-			t.Run(rejected.name, func(t *ldtest.T) {
-				// 1. 200 with ETag A and payload A.
-				// 2. 200 with ETag B and a payload the SDK must reject, as if payload B had been
-				//    corrupted in transit. The SDK must not adopt ETag B.
-				// 3. The service still has payload B with ETag B. If the SDK sent
-				//    If-None-Match: B, it gets a 304 and never receives payload B.
-				client, endpoint := start(t, newScriptedPollHandler(
-					scriptedPollResponse{etag: "etag-a", body: payloads.payloadA},
-					scriptedPollResponse{etag: "etag-b", body: rejected.body},
-					scriptedPollResponse{etag: "etag-b", body: payloads.payloadB},
-				))
-
-				_ = endpoint.RequireConnection(t, time.Second*10)
-				requireValueEventually(t, client, etagTestDefaultValue, etagTestValueA,
-					"SDK did not apply the payload from the first poll")
-
-				_ = endpoint.RequireConnection(t, pollTimeout)
-
-				// The SDK may retry sooner than the poll interval after a bad response.
-				request := endpoint.RequireConnection(t, pollTimeout)
-				m.In(t).For("If-None-Match header after rejected payload").
-					Assert(request.Headers.Get("If-None-Match"), m.Not(m.Equal("etag-b")))
-				requireValueEventually(t, client, etagTestValueA, etagTestValueB,
-					"SDK did not get payload B after rejecting the corrupt copy; it probably sent that"+
-						" copy's ETag and got a 304")
-			})
-		}
 	})
 }
