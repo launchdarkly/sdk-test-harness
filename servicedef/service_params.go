@@ -95,6 +95,11 @@ const (
 	// declare it.
 	CapabilityClientUsePost = "client-use-post"
 
+	// CapabilityPingStream indicates that a client-side SDK handles a "ping" event on its FDv2
+	// stream. The Relay Proxy sends this event when the SDK connects and each time it has new data.
+	// The SDK must then make an FDv2 poll request and apply the payload that it receives.
+	CapabilityPingStream = "ping-stream"
+
 	CapabilityOmitAnonymousContexts = "omit-anonymous-contexts"
 
 	// CapabilityWrapper indicates that the SDK supports setting wrapper name and version and including them in request
