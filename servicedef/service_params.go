@@ -73,6 +73,11 @@ const (
 	// SDKs do not need to declare it.
 	CapabilityClientEventSourceHTTPErrors = "client-event-source-http-errors"
 
+	// CapabilityPingStream indicates that a client-side SDK handles a "ping" event on its FDv1
+	// stream. The Relay Proxy sends this event when the SDK connects and each time it has new data.
+	// The SDK must then poll the FDv1 polling endpoint and replace its flag data with the result.
+	CapabilityPingStream = "ping-stream"
+
 	CapabilityOmitAnonymousContexts = "omit-anonymous-contexts"
 
 	// CapabilityWrapper indicates that the SDK supports setting wrapper name and version and including them in request
