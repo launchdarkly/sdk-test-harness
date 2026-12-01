@@ -15,6 +15,7 @@ func doServerSidePollTests(t *ldtest.T) {
 	t.Run("payload", doServerSidePollPayloadTests)
 	t.Run("retry behavior", doServerSidePollRetryTests)
 	t.Run("repeated polls", doServerSideRepeatedPollTests)
+	t.Run("etag", doServerSidePollETagTests)
 }
 
 func doServerSidePollRequestTests(t *ldtest.T) {
