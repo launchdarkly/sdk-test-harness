@@ -17,6 +17,7 @@ func doServerSidePollTests(t *ldtest.T) {
 	t.Run("interval", func(t *ldtest.T) {
 		doPollIntervalTests(t, WithCredential("my-sdk-key"))
 	})
+	t.Run("etag", doServerSidePollETagTests)
 }
 
 func doServerSidePollRequestTests(t *ldtest.T) {
