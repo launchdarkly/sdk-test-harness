@@ -1,0 +1,108 @@
+---
+name: operators - date - fractional seconds - <VALUE>
+
+constants:
+  IS_MATCH:
+    value: true
+    variationIndex: 0
+    reason: { kind: "RULE_MATCH", ruleIndex: 0, ruleId: "ruleid" }
+  IS_NOT_MATCH:
+    value: false
+    variationIndex: 1
+    reason: { kind: "FALLTHROUGH" }
+  base_flag: &base_flag
+    on: true
+    fallthrough: { variation: 1 }
+    variations: [ true, false ]
+  base_rule: &base_rule
+    id: ruleid
+    variation: 0
+
+parameters:
+  # Each VALUE has a nonzero fraction with 1 to 9 digits. The fraction is between the
+  # fractions of EARLIER and LATER, which differ from VALUE by at least one millisecond.
+  # Thus an SDK that keeps only millisecond precision still gets the correct result.
+  # An SDK that reads the fraction digits as a count of milliseconds gets an incorrect result.
+  - { VALUE: "2017-12-06T07:00:00.5Z", EARLIER: "2017-12-06T07:00:00.499Z", LATER: "2017-12-06T07:00:00.501Z" }
+  - { VALUE: "2017-12-06T07:00:00.1234Z", EARLIER: "2017-12-06T07:00:00.122Z", LATER: "2017-12-06T07:00:00.124Z" }
+  - { VALUE: "2017-12-06T07:00:00.123456Z", EARLIER: "2017-12-06T07:00:00.122Z", LATER: "2017-12-06T07:00:00.124Z" }
+  - { VALUE: "2017-12-06T07:00:00.123456789Z", EARLIER: "2017-12-06T07:00:00.122Z", LATER: "2017-12-06T07:00:00.124Z" }
+  - { VALUE: "2017-12-06T00:00:00.123456789-07:00", EARLIER: "2017-12-06T07:00:00.122Z", LATER: "2017-12-06T07:00:00.124Z" }
+  - { VALUE: "2017-12-06T07:00:00.999999999Z", EARLIER: "2017-12-06T07:00:00.998Z", LATER: "2017-12-06T07:00:01.001Z" }
+
+sdkData:
+  flags:
+    test-before-later:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: "before", values: [ "<LATER>" ] }
+    test-after-earlier:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: "after", values: [ "<EARLIER>" ] }
+    test-before-earlier:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: "before", values: [ "<EARLIER>" ] }
+    test-after-later:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: "after", values: [ "<LATER>" ] }
+    test-before-value:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: "before", values: [ "<VALUE>" ] }
+    test-after-value:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: "after", values: [ "<VALUE>" ] }
+
+evaluations:
+  - name: "<VALUE> before <LATER> passes"
+    flagKey: test-before-later
+    context: { key: "user-key", custom: { attrname: "<VALUE>" } }
+    default: false
+    expect: <IS_MATCH>
+
+  - name: "<VALUE> after <EARLIER> passes"
+    flagKey: test-after-earlier
+    context: { key: "user-key", custom: { attrname: "<VALUE>" } }
+    default: false
+    expect: <IS_MATCH>
+
+  - name: "<VALUE> before <EARLIER> fails"
+    flagKey: test-before-earlier
+    context: { key: "user-key", custom: { attrname: "<VALUE>" } }
+    default: false
+    expect: <IS_NOT_MATCH>
+
+  - name: "<VALUE> after <LATER> fails"
+    flagKey: test-after-later
+    context: { key: "user-key", custom: { attrname: "<VALUE>" } }
+    default: false
+    expect: <IS_NOT_MATCH>
+
+  # The same comparisons with VALUE as the clause value
+  - name: "<EARLIER> before <VALUE> passes"
+    flagKey: test-before-value
+    context: { key: "user-key", custom: { attrname: "<EARLIER>" } }
+    default: false
+    expect: <IS_MATCH>
+
+  - name: "<LATER> after <VALUE> passes"
+    flagKey: test-after-value
+    context: { key: "user-key", custom: { attrname: "<LATER>" } }
+    default: false
+    expect: <IS_MATCH>
