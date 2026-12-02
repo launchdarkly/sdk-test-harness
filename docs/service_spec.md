@@ -192,6 +192,12 @@ These tests put a TCP proxy between the SDK and the store to simulate the outage
 
 Tests gated on this capability also require one of the `persistent-data-store-{integration}` capabilities and the `-enable-persistence-tests` flag.
 
+#### Capability `"ping-stream"`
+
+This means that a client-side SDK handles a `ping` event on its FDv2 streaming connection. The Relay Proxy sends `ping` on its client-side FDv2 stream (`/sdk/stream/eval`) instead of FDv2 payload events, because it cannot evaluate flags for the stream. It sends one `ping` when the SDK connects, and another each time it has new data. When the SDK receives `ping`, it must make an FDv2 poll request (`/sdk/poll/eval`) for its current context, with its current selector (if it has one) as the `basis` query parameter, and apply the payload that it receives. The stream stays open.
+
+The poll goes to the SDK's polling base URI. In these tests, the test harness gives that URI in two places: as the `baseUri` of a polling initializer, and, if the test service has the capability `"service-endpoints"`, as `serviceEndpoints.polling`. The test service must configure the SDK so that the poll after a `ping` uses this URI. Note that if the test service gives the streaming synchronizer its own service endpoints, those endpoints must include the polling URI too.
+
 #### Capability `"polling-gzip"`
 
 This means the SDK is requesting gzip compression support on polling payloads. The SDK is expected to set the `Accept-Encoding` header to `gzip` in addition to enabling this capability.
