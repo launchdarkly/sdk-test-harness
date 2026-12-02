@@ -69,6 +69,7 @@ func (c CommonStreamingTests) RunSynchronizerParkingTests(t *ldtest.T) {
 
 	t.Run("fails over at once on an unexpected failure", c.ImmediateFailover)
 	t.Run("does not retry a parked synchronizer at the normal rate", c.NoRetryWhileParked)
+	t.Run("Retry-After does not shorten a park", c.ShortRetryAfter)
 }
 
 // ImmediateFailover checks that the SDK moves to the next synchronizer at once.
@@ -182,6 +183,21 @@ func (c CommonStreamingTests) NoRetryWhileParked(t *ldtest.T) {
 			})
 		}
 	})
+}
+
+// ShortRetryAfter checks that a Retry-After shorter than the park does not make the SDK retry sooner.
+func (c CommonStreamingTests) ShortRetryAfter(t *ldtest.T) {
+	if c.isClientSide {
+		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+	}
+
+	handler := httphelpers.HandlerWithResponse(401, http.Header{"Retry-After": []string{"1"}}, nil)
+	endpoint := c.newStreamEndpoint(t, "streaming service", handler)
+	_ = c.newParkingClient(t, WithStreamingSynchronizer(baseStreamConfig(endpoint)))
+
+	_ = requireStreamConnection(t, endpoint, promptRequestTimeout)
+	// The server asks for a retry after 1 second, but a park lasts at least 2.5 minutes.
+	endpoint.RequireNoMoreConnections(t, quietWindow)
 }
 
 // newParkingClient creates a client that does not wait to initialize, since a park can delay that.
