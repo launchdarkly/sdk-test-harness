@@ -1,10 +1,20 @@
 package sdktests
 
 import (
+	"fmt"
+	"net/http"
 	"time"
 
+	"github.com/launchdarkly/sdk-test-harness/v3/framework/harness"
+	h "github.com/launchdarkly/sdk-test-harness/v3/framework/helpers"
 	"github.com/launchdarkly/sdk-test-harness/v3/framework/ldtest"
+	"github.com/launchdarkly/sdk-test-harness/v3/mockld"
 	"github.com/launchdarkly/sdk-test-harness/v3/servicedef"
+
+	"github.com/launchdarkly/go-sdk-common/v3/ldcontext"
+	"github.com/launchdarkly/go-sdk-common/v3/ldvalue"
+
+	"github.com/launchdarkly/go-test-helpers/v2/httphelpers"
 )
 
 // A first park lasts 2.5 to 5 minutes and a second park 5 to 10 minutes, +/- parkMargin.
@@ -50,4 +60,136 @@ func skipIfSynchronizersPark(t *ldtest.T) {
 		t.SkipWithReason("SDK reports " + servicedef.CapabilityRetryConformanceFDv2 +
 			", so it parks a synchronizer after an unexpected failure")
 	}
+}
+
+// RunSynchronizerParkingTests checks that after an unexpected failure, such as a 401, the SDK stops
+// using the synchronizer for a bounded time and then tries it again.
+func (c CommonStreamingTests) RunSynchronizerParkingTests(t *ldtest.T) {
+	t.RequireCapability(servicedef.CapabilityRetryConformanceFDv2)
+
+	t.Run("fails over at once on an unexpected failure", c.ImmediateFailover)
+}
+
+// ImmediateFailover checks that the SDK moves to the next synchronizer at once.
+func (c CommonStreamingTests) ImmediateFailover(t *ldtest.T) {
+	// requireFailover checks that the second synchronizer starts within the failover delay.
+	requireFailover := func(
+		t *ldtest.T, client *SDKClient, secondEndpoint *harness.MockEndpoint, failed harness.IncomingRequestInfo,
+	) {
+		_ = requireRequestBetween(t, secondEndpoint, failed.Time, failoverDelayMinimum, failoverDelayMaximum)
+		requireFlagValue(t, client, c.flagEvaluationContext, finalValue)
+	}
+
+	t.Run("streaming initial connect", func(t *ldtest.T) {
+		if c.isClientSide {
+			t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+		}
+		for _, status := range unexpectedStatuses() {
+			t.Run(fmt.Sprintf("error %d", status), func(t *ldtest.T) {
+				firstEndpoint := c.newStreamEndpoint(t, "first streaming service", httphelpers.HandlerWithStatus(status))
+				secondEndpoint := c.newStreamEndpoint(t, "second streaming service", c.newStream(t, 2, finalValue))
+				client := c.newParkingClient(t,
+					WithStreamingSynchronizer(baseStreamConfig(firstEndpoint)),
+					WithStreamingSynchronizer(baseStreamConfig(secondEndpoint)))
+
+				failed := requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+				requireFailover(t, client, secondEndpoint, failed)
+			})
+		}
+	})
+
+	t.Run("streaming reconnect", func(t *ldtest.T) {
+		if c.isClientSide {
+			t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+		}
+		for _, status := range unexpectedStatuses() {
+			t.Run(fmt.Sprintf("error %d", status), func(t *ldtest.T) {
+				handler := httphelpers.SequentialHandler(
+					c.newStream(t, 1, initialValue),       // 1st: valid data
+					httphelpers.HandlerWithStatus(status), // 2nd: unexpected error on reconnect
+				)
+				firstEndpoint := c.newStreamEndpoint(t, "first streaming service", handler)
+				secondEndpoint := c.newStreamEndpoint(t, "second streaming service", c.newStream(t, 2, finalValue))
+				client := c.newParkingClient(t,
+					WithStreamingSynchronizer(baseStreamConfig(firstEndpoint)),
+					WithStreamingSynchronizer(baseStreamConfig(secondEndpoint)))
+
+				request1 := requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+				requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
+				request1.Cancel()
+
+				failed := requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+				requireFailover(t, client, secondEndpoint, failed)
+			})
+		}
+	})
+
+	t.Run("polling initial poll", func(t *ldtest.T) {
+		for _, status := range unexpectedStatuses() {
+			t.Run(fmt.Sprintf("error %d", status), func(t *ldtest.T) {
+				firstEndpoint := newSynchronizerEndpoint(t, "first polling service", httphelpers.HandlerWithStatus(status))
+				secondEndpoint := c.newStreamEndpoint(t, "second streaming service", c.newStream(t, 2, finalValue))
+				client := c.newParkingClient(t,
+					WithPollingSynchronizer(servicedef.SDKConfigPollingParams{BaseURI: firstEndpoint.BaseURL()}),
+					WithStreamingSynchronizer(baseStreamConfig(secondEndpoint)))
+
+				failed := firstEndpoint.RequireConnection(t, promptRequestTimeout)
+				requireFailover(t, client, secondEndpoint, failed)
+			})
+		}
+	})
+}
+
+// newParkingClient creates a client that does not wait to initialize, since a park can delay that.
+func (c CommonStreamingTests) newParkingClient(t *ldtest.T, configurers ...SDKConfigurer) *SDKClient {
+	return c.newFDv2SDKClient(t, append([]SDKConfigurer{WithWaitToStart(time.Millisecond, true)}, configurers...)...)
+}
+
+// requireRequestBetween waits for the next request, which must come minWait to maxWait after from.
+func requireRequestBetween(
+	t *ldtest.T,
+	endpoint *harness.MockEndpoint,
+	from time.Time,
+	minWait, maxWait time.Duration,
+) harness.IncomingRequestInfo {
+	t.Helper()
+	request := requireStreamConnection(t, endpoint, time.Until(from.Add(maxWait)))
+	if wait := request.Time.Sub(from); wait < minWait {
+		t.Errorf("the request came after %s, but the minimum wait is %s", wait, minWait)
+		t.FailNow()
+	}
+	return request
+}
+
+// requireFlagValue waits until the client evaluates the flag to the value.
+func requireFlagValue(t *ldtest.T, client *SDKClient, context ldcontext.Context, value ldvalue.Value) {
+	h.RequireEventually(t, func() bool {
+		return basicEvaluateFlag(t, client, "flag-key", context, defaultValue).Equal(value)
+	}, time.Second*5, time.Millisecond*50, "timed out waiting for the flag to have the value %s", value)
+}
+
+// newStream returns a streaming service whose data sets the flag to the value.
+func (c CommonStreamingTests) newStream(t *ldtest.T, version int, value ldvalue.Value) *mockld.StreamingService {
+	return mockld.NewStreamingService(c.makeSDKDataWithFlag(version, value), c.sdkKind, t.DebugLogger())
+}
+
+// newStreamEndpoint creates a mock endpoint for a streaming synchronizer.
+func (c CommonStreamingTests) newStreamEndpoint(
+	t *ldtest.T,
+	description string,
+	handler http.Handler,
+) *harness.MockEndpoint {
+	// The Roku SDK sends a handshake before each stream request, so answer it outside the handler.
+	if c.sdkKind == mockld.RokuSDK {
+		handler = mockld.NewRokuStreamHandler(handler)
+	}
+	return newSynchronizerEndpoint(t, description, handler)
+}
+
+// newSynchronizerEndpoint creates a mock endpoint that closes when the test ends.
+func newSynchronizerEndpoint(t *ldtest.T, description string, handler http.Handler) *harness.MockEndpoint {
+	endpoint := requireContext(t).harness.NewMockEndpoint(handler, t.DebugLogger(),
+		harness.MockEndpointDescription(description))
+	t.Defer(endpoint.Close)
+	return endpoint
 }
