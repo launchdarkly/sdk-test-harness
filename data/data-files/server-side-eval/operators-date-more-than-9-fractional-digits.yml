@@ -1,0 +1,62 @@
+---
+name: operators - date - more than 9 fractional digits
+
+# LaunchDarkly supports up to 9 fractional digits in a date-time string. An SDK can reject a
+# value with more digits, or it can accept the value. These tests do not require either
+# behavior. They only check that the evaluation completes without an error.
+#
+# Each LONG_VALUE is the same instant as each OTHER_VALUE. Thus "before" and "after" are false
+# whether the SDK accepts LONG_VALUE or rejects it, and the flag always falls through.
+
+constants:
+  IS_NOT_MATCH:
+    value: false
+    variationIndex: 1
+    reason: { kind: "FALLTHROUGH" }
+  base_flag: &base_flag
+    on: true
+    fallthrough: { variation: 1 }
+    variations: [ true, false ]
+  base_rule: &base_rule
+    id: ruleid
+    variation: 0
+
+parameters:
+  -
+    - LONG_VALUE: "2017-12-06T07:00:00.0000000000Z"
+    - LONG_VALUE: "2017-12-06T00:00:00.000000000000-07:00"
+  -
+    - OTHER_VALUE: "2017-12-06T07:00:00Z"
+    - OTHER_VALUE: "2017-12-06T07:00:00.000Z"
+    - OTHER_VALUE: 1512543600000
+  -
+    - OPERATOR: before
+    - OPERATOR: after
+
+sdkData:
+  flags:
+    test-compare-long-value:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: "<OPERATOR>", values: [ "<LONG_VALUE>" ] }
+    test-compare-other-value:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: "<OPERATOR>", values: [ "<OTHER_VALUE>" ] }
+
+evaluations:
+  - name: "<LONG_VALUE> <OPERATOR> <OTHER_VALUE> falls through"
+    flagKey: test-compare-other-value
+    context: { key: "user-key", custom: { attrname: "<LONG_VALUE>" } }
+    default: false
+    expect: <IS_NOT_MATCH>
+
+  - name: "<OTHER_VALUE> <OPERATOR> <LONG_VALUE> falls through"
+    flagKey: test-compare-long-value
+    context: { key: "user-key", custom: { attrname: "<OTHER_VALUE>" } }
+    default: false
+    expect: <IS_NOT_MATCH>
