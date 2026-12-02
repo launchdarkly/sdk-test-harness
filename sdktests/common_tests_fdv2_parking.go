@@ -15,6 +15,8 @@ import (
 	"github.com/launchdarkly/go-sdk-common/v3/ldvalue"
 
 	"github.com/launchdarkly/go-test-helpers/v2/httphelpers"
+
+	"github.com/stretchr/testify/require"
 )
 
 // A first park lasts 2.5 to 5 minutes and a second park 5 to 10 minutes, +/- parkMargin.
@@ -74,6 +76,7 @@ func (c CommonStreamingTests) RunSynchronizerParkingTests(t *ldtest.T) {
 	if c.isClientSide {
 		t.Run("identify clears park state", c.IdentifyClearsPark)
 	}
+	t.Run("fallback directive with an unexpected failure starts no other FDv2 synchronizer", c.DirectiveOn401)
 }
 
 // ImmediateFailover checks that the SDK moves to the next synchronizer at once.
@@ -236,6 +239,35 @@ func (c CommonStreamingTests) IdentifyClearsPark(t *ldtest.T) {
 	_ = requireStreamConnection(t, endpoint, promptRequestTimeout)
 	client.SendIdentifyEvent(t, c.contextFactory.NextUniqueContext())
 	_ = requireStreamConnection(t, endpoint, promptRequestTimeout)
+}
+
+// DirectiveOn401 checks that a directive on a 401 starts the FDv1 fallback, not the next synchronizer.
+func (c CommonStreamingTests) DirectiveOn401(t *ldtest.T) {
+	t.RequireCapability(servicedef.CapabilityFDv1Fallback)
+	if c.isClientSide {
+		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+	}
+
+	firstEndpoint := c.newStreamEndpoint(t, "first streaming service",
+		httphelpers.HandlerWithResponse(401, http.Header{"X-LD-FD-Fallback": []string{"true"}}, nil))
+	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", c.newStream(t, 2, finalValue))
+	fdv1Endpoint := newSynchronizerEndpoint(t, "FDv1 polling service",
+		httphelpers.HandlerWithResponse(200, http.Header{"Content-Type": []string{"application/json"}},
+			fdv1FallbackBody(t, c, "flag-key", 1, updatedValue)))
+	_ = c.newParkingClient(t,
+		WithServiceEndpoints(servicedef.SDKConfigServiceEndpointsParams{
+			Streaming: firstEndpoint.BaseURL(),
+			Polling:   fdv1Endpoint.BaseURL(),
+		}),
+		WithStreamingSynchronizer(baseStreamConfig(firstEndpoint)),
+		WithStreamingSynchronizer(baseStreamConfig(secondEndpoint)),
+		WithFDv1Fallback(servicedef.SDKConfigPollingParams{BaseURI: fdv1Endpoint.BaseURL()}))
+
+	_ = requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+	request := fdv1Endpoint.RequireConnection(t, promptRequestTimeout)
+	require.True(t, fdv1FallbackPollPathMatches(c.sdkKind, request.URL.Path),
+		"the FDv1 fallback endpoint got a request for %s, which is not an FDv1 poll", request.URL.Path)
+	secondEndpoint.RequireNoMoreConnections(t, quietWindow)
 }
 
 // newParkingClient creates a client that does not wait to initialize, since a park can delay that.
