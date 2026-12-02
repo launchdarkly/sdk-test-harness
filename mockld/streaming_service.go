@@ -47,6 +47,7 @@ type StreamingService struct {
 	streams      *eventsource.Server
 	queuedEvents []eventsource.Event
 	started      bool
+	omitInitial  bool
 	handler      http.Handler
 	debugLogger  framework.Logger
 	lock         sync.RWMutex
@@ -180,6 +181,23 @@ func (s *StreamingService) PushComment(text string) {
 	s.streams.PublishComment([]string{allDataChannel}, text)
 }
 
+// OmitInitialData makes the service send no initial data when a client connects. The client gets
+// only the events that the test sends. This simulates the client-side stream of the Relay Proxy,
+// which sends only "ping" events.
+func (s *StreamingService) OmitInitialData() {
+	s.lock.Lock()
+	s.omitInitial = true
+	s.lock.Unlock()
+}
+
+// PushPing sends a "ping" event. The Relay Proxy sends this event on client-side streams when a
+// client connects and each time it has new data. An SDK that receives it must make a poll request and
+// use the result. The event data is a single space, as in the Relay Proxy, because an SSE event with
+// no data is not dispatched.
+func (s *StreamingService) PushPing() {
+	s.PushEvent("ping", json.RawMessage(" "))
+}
+
 func (s *StreamingService) PushUpdate(namespace, key string, data json.RawMessage) {
 	var eventData interface{}
 	if s.sdkKind.IsServerSide() {
@@ -216,7 +234,13 @@ func (s *StreamingService) PushDelete(namespace, key string, version int) {
 }
 
 func (s *StreamingService) Replay(channel, id string) chan eventsource.Event {
-	e := s.makePutEvent()
+	s.lock.RLock()
+	omitInitial := s.omitInitial
+	s.lock.RUnlock()
+	var e eventsource.Event
+	if !omitInitial {
+		e = s.makePutEvent()
+	}
 
 	// The use of a channel here is just part of how the eventsource server API works-- the Replay
 	// method is expected to return a channel, which could be either pre-populated or pushed to
