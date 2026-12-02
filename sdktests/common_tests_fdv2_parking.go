@@ -8,10 +8,12 @@ import (
 	"github.com/launchdarkly/sdk-test-harness/v3/framework/harness"
 	h "github.com/launchdarkly/sdk-test-harness/v3/framework/helpers"
 	"github.com/launchdarkly/sdk-test-harness/v3/framework/ldtest"
+	o "github.com/launchdarkly/sdk-test-harness/v3/framework/opt"
 	"github.com/launchdarkly/sdk-test-harness/v3/mockld"
 	"github.com/launchdarkly/sdk-test-harness/v3/servicedef"
 
 	"github.com/launchdarkly/go-sdk-common/v3/ldcontext"
+	"github.com/launchdarkly/go-sdk-common/v3/ldtime"
 	"github.com/launchdarkly/go-sdk-common/v3/ldvalue"
 
 	"github.com/launchdarkly/go-test-helpers/v2/httphelpers"
@@ -77,6 +79,16 @@ func (c CommonStreamingTests) RunSynchronizerParkingTests(t *ldtest.T) {
 		t.Run("identify clears park state", c.IdentifyClearsPark)
 	}
 	t.Run("fallback directive with an unexpected failure starts no other FDv2 synchronizer", c.DirectiveOn401)
+
+	t.Run("retries a parked synchronizer when its park ends", c.RetryWhenParkEnds)
+	t.Run("makes a second park in a row longer", c.LongerSecondPark)
+	t.Run("resets the park length after a healthy stream", c.HealthyStreamResetsPark)
+	t.Run("does not reset the park length after a short stream", c.ShortStreamKeepsPark)
+	t.Run("resets the park length after two successful polls", c.TwoPollsResetPark)
+	t.Run("returns to a parked synchronizer after its park and the recovery condition", c.RecoveryAfterPark)
+	t.Run("starts the synchronizer after the parked one", c.NextAfterPark)
+	t.Run("parks the FDv1 fallback synchronizer during directed fallback", c.FDv1FallbackPark)
+	t.Run("wraps around to the first synchronizer on a fallback condition", c.FallbackWrapsAround)
 }
 
 // ImmediateFailover checks that the SDK moves to the next synchronizer at once.
@@ -270,6 +282,274 @@ func (c CommonStreamingTests) DirectiveOn401(t *ldtest.T) {
 	secondEndpoint.RequireNoMoreConnections(t, quietWindow)
 }
 
+// RetryWhenParkEnds checks that the SDK retries a parked synchronizer when its park ends, and not before.
+func (c CommonStreamingTests) RetryWhenParkEnds(t *ldtest.T) {
+	t.LongRunning()
+
+	t.Run("streaming initial connect", func(t *ldtest.T) {
+		if c.isClientSide {
+			t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+		}
+		handler := httphelpers.SequentialHandler(
+			httphelpers.HandlerWithStatus(401), // 1st: unexpected error
+			c.newStream(t, 1, initialValue),    // 2nd: valid data after the park
+		)
+		endpoint := c.newStreamEndpoint(t, "streaming service", handler)
+		client := c.newParkingClient(t, WithStreamingSynchronizer(baseStreamConfig(endpoint)))
+
+		failed := requireStreamConnection(t, endpoint, promptRequestTimeout)
+		_ = requireRequestBetween(t, endpoint, failed.Time, firstParkMinimum, firstParkMaximum)
+		requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
+	})
+
+	t.Run("streaming reconnect", func(t *ldtest.T) {
+		if c.isClientSide {
+			t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+		}
+		handler := httphelpers.SequentialHandler(
+			c.newStream(t, 1, initialValue),    // 1st: valid data
+			httphelpers.HandlerWithStatus(401), // 2nd: unexpected error on reconnect
+			c.newStream(t, 2, updatedValue),    // 3rd: valid data after the park
+		)
+		endpoint := c.newStreamEndpoint(t, "streaming service", handler)
+		client := c.newParkingClient(t, WithStreamingSynchronizer(baseStreamConfig(endpoint)))
+
+		request1 := requireStreamConnection(t, endpoint, promptRequestTimeout)
+		requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
+		request1.Cancel()
+
+		failed := requireStreamConnection(t, endpoint, promptRequestTimeout)
+		_ = requireRequestBetween(t, endpoint, failed.Time, firstParkMinimum, firstParkMaximum)
+		requireFlagValue(t, client, c.flagEvaluationContext, updatedValue)
+	})
+
+	t.Run("polling initial poll", func(t *ldtest.T) {
+		handler := httphelpers.SequentialHandler(
+			httphelpers.HandlerWithStatus(401), // 1st: unexpected error
+			c.newPoll(t, 1, initialValue),      // 2nd: valid data after the park
+		)
+		endpoint := newSynchronizerEndpoint(t, "polling service", handler)
+		client := c.newParkingClient(t,
+			WithPollingSynchronizer(servicedef.SDKConfigPollingParams{BaseURI: endpoint.BaseURL()}))
+
+		failed := endpoint.RequireConnection(t, promptRequestTimeout)
+		// A mobile SDK polls at most every 5 minutes, so on mobile a normal retry also falls in this window.
+		_ = requireRequestBetween(t, endpoint, failed.Time, firstParkMinimum, firstParkMaximum)
+		requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
+	})
+}
+
+// LongerSecondPark checks that a second unexpected failure in a row makes the park longer.
+func (c CommonStreamingTests) LongerSecondPark(t *ldtest.T) {
+	t.LongRunning()
+	if c.isClientSide {
+		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+	}
+
+	handler := httphelpers.SequentialHandler(
+		httphelpers.HandlerWithStatus(401), // 1st: unexpected error
+		httphelpers.HandlerWithStatus(401), // 2nd: unexpected error after the first park
+		c.newStream(t, 1, initialValue),    // 3rd: valid data after the second park
+	)
+	endpoint := c.newStreamEndpoint(t, "streaming service", handler)
+	_ = c.newParkingClient(t, WithStreamingSynchronizer(baseStreamConfig(endpoint)))
+
+	failed1 := requireStreamConnection(t, endpoint, promptRequestTimeout)
+	failed2 := requireRequestBetween(t, endpoint, failed1.Time, firstParkMinimum, firstParkMaximum)
+	_ = requireRequestBetween(t, endpoint, failed2.Time, secondParkMinimum, secondParkMaximum)
+}
+
+// HealthyStreamResetsPark checks that 60 seconds of healthy streaming reset the park length.
+// An SDK that does not reset passes only when its second park ends before 5:10, about 3% of the time.
+func (c CommonStreamingTests) HealthyStreamResetsPark(t *ldtest.T) {
+	t.LongRunning()
+	if c.isClientSide {
+		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+	}
+
+	handler := httphelpers.SequentialHandler(
+		httphelpers.HandlerWithStatus(401), // 1st: unexpected error
+		c.newStream(t, 1, initialValue),    // 2nd: healthy stream after the park
+		httphelpers.HandlerWithStatus(401), // 3rd: unexpected error on reconnect
+		c.newStream(t, 2, updatedValue),    // 4th: valid data after the next park
+	)
+	endpoint := c.newStreamEndpoint(t, "streaming service", handler)
+	client := c.newParkingClient(t, WithStreamingSynchronizer(baseStreamConfig(endpoint)))
+
+	failed1 := requireStreamConnection(t, endpoint, promptRequestTimeout)
+	healthy := requireRequestBetween(t, endpoint, failed1.Time, firstParkMinimum, firstParkMaximum)
+	requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
+	endpoint.RequireNoMoreConnections(t, healthyStreamDuration)
+	healthy.Cancel()
+
+	failed2 := requireStreamConnection(t, endpoint, promptRequestTimeout)
+	_ = requireRequestBetween(t, endpoint, failed2.Time, firstParkMinimum, firstParkMaximum)
+}
+
+// ShortStreamKeepsPark checks that a stream that closes before 60 seconds does not reset the park length.
+func (c CommonStreamingTests) ShortStreamKeepsPark(t *ldtest.T) {
+	t.LongRunning()
+	if c.isClientSide {
+		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+	}
+
+	handler := httphelpers.SequentialHandler(
+		httphelpers.HandlerWithStatus(401), // 1st: unexpected error
+		c.newStream(t, 1, initialValue),    // 2nd: short stream after the park
+		httphelpers.HandlerWithStatus(401), // 3rd: unexpected error on reconnect
+		c.newStream(t, 2, updatedValue),    // 4th: valid data after the next park
+	)
+	endpoint := c.newStreamEndpoint(t, "streaming service", handler)
+	client := c.newParkingClient(t, WithStreamingSynchronizer(baseStreamConfig(endpoint)))
+
+	failed1 := requireStreamConnection(t, endpoint, promptRequestTimeout)
+	short := requireRequestBetween(t, endpoint, failed1.Time, firstParkMinimum, firstParkMaximum)
+	requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
+	short.Cancel()
+
+	failed2 := requireStreamConnection(t, endpoint, promptRequestTimeout)
+	_ = requireRequestBetween(t, endpoint, failed2.Time, secondParkMinimum, secondParkMaximum)
+}
+
+// TwoPollsResetPark checks that two successful polls reset the park length.
+func (c CommonStreamingTests) TwoPollsResetPark(t *ldtest.T) {
+	t.LongRunning()
+
+	// Client-side SDKs clamp the poll interval to a minimum, so the test asks for the minimum.
+	interval := NewCommonPollingTests(t, "synchronizerParking").pollIntervals(t).Min
+	poll := c.newPoll(t, 1, initialValue)
+	handler := httphelpers.SequentialHandler(
+		httphelpers.HandlerWithStatus(401), // 1st: unexpected error
+		poll,                               // 2nd: first successful poll, after the park
+		poll,                               // 3rd: second successful poll, which resets the park length
+		httphelpers.HandlerWithStatus(401), // 4th: unexpected error
+		poll,                               // 5th: valid data after the next park
+	)
+	endpoint := newSynchronizerEndpoint(t, "polling service", handler)
+	intervalMS := uint64(interval.Milliseconds()) //nolint:gosec
+	_ = c.newParkingClient(t, WithPollingSynchronizer(servicedef.SDKConfigPollingParams{
+		BaseURI:        endpoint.BaseURL(),
+		PollIntervalMS: o.Some(ldtime.UnixMillisecondTime(intervalMS)),
+	}))
+
+	// A mobile SDK polls at most every 5 minutes, so on mobile a normal retry also falls in these windows.
+	failed1 := endpoint.RequireConnection(t, promptRequestTimeout)
+	_ = requireRequestBetween(t, endpoint, failed1.Time, firstParkMinimum, firstParkMaximum)
+	_ = endpoint.RequireConnection(t, interval+promptRequestTimeout)
+	failed2 := endpoint.RequireConnection(t, interval+promptRequestTimeout)
+	_ = requireRequestBetween(t, endpoint, failed2.Time, firstParkMinimum, firstParkMaximum)
+}
+
+// RecoveryAfterPark checks that the SDK returns to a parked synchronizer only after its park ends
+// and the active synchronizer meets its recovery condition.
+func (c CommonStreamingTests) RecoveryAfterPark(t *ldtest.T) {
+	t.LongRunning()
+	if c.isClientSide {
+		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+	}
+
+	firstHandler := httphelpers.SequentialHandler(
+		httphelpers.HandlerWithStatus(401), // 1st: unexpected error
+		c.newStream(t, 2, updatedValue),    // 2nd: valid data after the recovery
+	)
+	firstEndpoint := c.newStreamEndpoint(t, "first streaming service", firstHandler)
+	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", hangingHandler())
+	thirdStream := c.newStream(t, 1, initialValue)
+	thirdEndpoint := c.newStreamEndpoint(t, "third streaming service", thirdStream)
+	client := c.newParkingClient(t,
+		WithStreamingSynchronizer(baseStreamConfig(firstEndpoint)),
+		WithStreamingSynchronizer(baseStreamConfig(secondEndpoint)),
+		WithStreamingSynchronizer(baseStreamConfig(thirdEndpoint)))
+
+	failed := requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+	_ = requireStreamConnection(t, secondEndpoint, promptRequestTimeout)
+	thirdRequest := requireStreamConnection(t, thirdEndpoint, fallbackConditionTimeout)
+	requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
+	keepStreamAlive(t, thirdStream)
+
+	// The SDK returns to the first synchronizer when the third one meets its recovery condition.
+	_ = requireRequestBetween(t, firstEndpoint, failed.Time,
+		firstParkMinimum, thirdRequest.Time.Add(recoveryConditionTimeout).Sub(failed.Time))
+	requireFlagValue(t, client, c.flagEvaluationContext, updatedValue)
+	secondEndpoint.RequireNoMoreConnections(t, quietWindow)
+}
+
+// NextAfterPark checks that after a park, the SDK starts the synchronizer after the parked one.
+func (c CommonStreamingTests) NextAfterPark(t *ldtest.T) {
+	t.LongRunning()
+	if c.isClientSide {
+		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+	}
+
+	firstEndpoint := c.newStreamEndpoint(t, "first streaming service", hangingHandler())
+	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", httphelpers.HandlerWithStatus(401))
+	thirdEndpoint := c.newStreamEndpoint(t, "third streaming service", c.newStream(t, 1, initialValue))
+	client := c.newParkingClient(t,
+		WithStreamingSynchronizer(baseStreamConfig(firstEndpoint)),
+		WithStreamingSynchronizer(baseStreamConfig(secondEndpoint)),
+		WithStreamingSynchronizer(baseStreamConfig(thirdEndpoint)))
+
+	_ = requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+	// The first synchronizer hangs until it trips its fallback condition, so the second one starts.
+	failed := requireStreamConnection(t, secondEndpoint, fallbackConditionTimeout)
+	_ = requireRequestBetween(t, thirdEndpoint, failed.Time, failoverDelayMinimum, failoverDelayMaximum)
+	requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
+	firstEndpoint.RequireNoMoreConnections(t, quietWindow)
+}
+
+// FDv1FallbackPark checks that the SDK parks a failed FDv1 fallback and retries it when the park ends.
+func (c CommonStreamingTests) FDv1FallbackPark(t *ldtest.T) {
+	t.LongRunning()
+	t.RequireCapability(servicedef.CapabilityFDv1Fallback)
+	if c.isClientSide {
+		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+	}
+
+	streamEndpoint := c.newStreamEndpoint(t, "streaming service",
+		httphelpers.HandlerWithResponse(500, http.Header{"X-LD-FD-Fallback": []string{"true"}}, nil))
+	fdv1Data := httphelpers.HandlerWithResponse(200, http.Header{"Content-Type": []string{"application/json"}},
+		fdv1FallbackBody(t, c, "flag-key", 1, updatedValue))
+	fdv1Handler := httphelpers.SequentialHandler(
+		httphelpers.HandlerWithStatus(401), // 1st: unexpected error
+		fdv1Data,                           // 2nd: valid data after the park
+	)
+	fdv1Endpoint := newSynchronizerEndpoint(t, "FDv1 polling service", fdv1Handler)
+	_ = c.newParkingClient(t,
+		WithServiceEndpoints(servicedef.SDKConfigServiceEndpointsParams{
+			Streaming: streamEndpoint.BaseURL(),
+			Polling:   fdv1Endpoint.BaseURL(),
+		}),
+		WithStreamingSynchronizer(baseStreamConfig(streamEndpoint)),
+		WithFDv1Fallback(servicedef.SDKConfigPollingParams{BaseURI: fdv1Endpoint.BaseURL()}))
+
+	_ = requireStreamConnection(t, streamEndpoint, promptRequestTimeout)
+	failed := fdv1Endpoint.RequireConnection(t, promptRequestTimeout)
+	require.True(t, fdv1FallbackPollPathMatches(c.sdkKind, failed.URL.Path),
+		"the FDv1 fallback endpoint got a request for %s, which is not an FDv1 poll", failed.URL.Path)
+	// A mobile SDK polls at most every 5 minutes, so on mobile a normal retry also falls in this window.
+	_ = requireRequestBetween(t, fdv1Endpoint, failed.Time, firstParkMinimum, firstParkMaximum)
+}
+
+// FallbackWrapsAround checks that a fallback condition on the last synchronizer moves back to the first.
+func (c CommonStreamingTests) FallbackWrapsAround(t *ldtest.T) {
+	t.LongRunning()
+
+	firstHandler := httphelpers.SequentialHandler(
+		hangingHandler(),                // 1st: hangs until the fallback condition
+		c.newStream(t, 1, initialValue), // 2nd: valid data after the wrap-around
+	)
+	firstEndpoint := c.newStreamEndpoint(t, "first streaming service", firstHandler)
+	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", hangingHandler())
+	client := c.newParkingClient(t,
+		WithStreamingSynchronizer(baseStreamConfig(firstEndpoint)),
+		WithStreamingSynchronizer(baseStreamConfig(secondEndpoint)))
+
+	_ = requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+	_ = requireStreamConnection(t, secondEndpoint, fallbackConditionTimeout)
+	_ = requireStreamConnection(t, firstEndpoint, fallbackConditionTimeout)
+	requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
+}
+
 // newParkingClient creates a client that does not wait to initialize, since a park can delay that.
 func (c CommonStreamingTests) newParkingClient(t *ldtest.T, configurers ...SDKConfigurer) *SDKClient {
 	return c.newFDv2SDKClient(t, append([]SDKConfigurer{WithWaitToStart(time.Millisecond, true)}, configurers...)...)
@@ -301,6 +581,11 @@ func requireFlagValue(t *ldtest.T, client *SDKClient, context ldcontext.Context,
 // newStream returns a streaming service whose data sets the flag to the value.
 func (c CommonStreamingTests) newStream(t *ldtest.T, version int, value ldvalue.Value) *mockld.StreamingService {
 	return mockld.NewStreamingService(c.makeSDKDataWithFlag(version, value), c.sdkKind, t.DebugLogger())
+}
+
+// newPoll returns a polling service whose data sets the flag to the value.
+func (c CommonStreamingTests) newPoll(t *ldtest.T, version int, value ldvalue.Value) *mockld.PollingService {
+	return mockld.NewPollingService(c.makeSDKDataWithFlag(version, value), c.sdkKind, t.DebugLogger())
 }
 
 // newStreamEndpoint creates a mock endpoint for a streaming synchronizer.
