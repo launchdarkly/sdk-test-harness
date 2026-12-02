@@ -138,6 +138,10 @@ docker run -p 8500:8500 hashicorp/consul
 docker run -p 6379:6379 redis
 ```
 
+#### Capability `"ping-stream"`
+
+This means that a client-side SDK handles a `ping` event on its FDv1 streaming connection. The Relay Proxy sends `ping` on its client-side streams instead of flag data, because it cannot evaluate flags for the stream. It sends one `ping` when the SDK connects, and another each time it has new data. When the SDK receives `ping`, it must make a request to the FDv1 polling endpoint for its current context and replace all of its flag data with the result. The stream stays open.
+
 #### Capability `"polling-gzip"`
 
 This means the SDK is requesting gzip compression support on polling payloads. The SDK is expected to set the `Accept-Encoding` header to `gzip` in addition to enabling this capability.
