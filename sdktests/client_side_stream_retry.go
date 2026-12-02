@@ -186,6 +186,7 @@ func doClientSideStreamRetryTests(t *ldtest.T) {
 	})
 
 	t.Run("do not retry after unrecoverable HTTP error on initial connect", func(t *ldtest.T) {
+		skipIfSynchronizersPark(t)
 		// Distinguishing unrecoverable HTTP errors requires the SDK's EventSource to expose
 		// response status codes; browser-native EventSource cannot, so SDKs without this
 		// capability treat every stream error as retryable.
@@ -211,6 +212,7 @@ func doClientSideStreamRetryTests(t *ldtest.T) {
 	})
 
 	t.Run("do not retry after unrecoverable HTTP error on reconnect", func(t *ldtest.T) {
+		skipIfSynchronizersPark(t)
 		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
 		for _, status := range unrecoverableErrors {
 			t.Run(fmt.Sprintf("error %d", status), func(t *ldtest.T) {

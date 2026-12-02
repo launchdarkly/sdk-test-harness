@@ -280,6 +280,7 @@ func (c CommonStreamingTests) RecoverableFallbackToSecondarySynchronizer(t *ldte
 }
 
 func (c CommonStreamingTests) PermanentFallbackToSecondarySynchronizer(t *ldtest.T) {
+	skipIfSynchronizersPark(t)
 	if c.isClientSide {
 		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
 	}
@@ -376,6 +377,7 @@ func (c CommonStreamingTests) RecoverableFallbackWithRecovery(t *ldtest.T) {
 }
 
 func (c CommonStreamingTests) PermanentFallbackWithRecovery(t *ldtest.T) {
+	skipIfSynchronizersPark(t)
 	t.LongRunning()
 
 	// This test verifies that after a permanent removal (non-recoverable error), the SDK

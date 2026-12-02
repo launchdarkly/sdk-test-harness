@@ -198,6 +198,7 @@ func doServerSideStreamRetryTests(t *ldtest.T) {
 	})
 
 	t.Run("do not retry after unrecoverable HTTP error on initial connect", func(t *ldtest.T) {
+		skipIfSynchronizersPark(t)
 		for _, status := range unrecoverableErrors {
 			t.Run(fmt.Sprintf("error %d", status), func(t *ldtest.T) {
 				dataSystem := NewSDKDataSystemWithoutEndpoints(t, dataV1)
@@ -221,6 +222,7 @@ func doServerSideStreamRetryTests(t *ldtest.T) {
 	})
 
 	t.Run("do not retry after unrecoverable HTTP error on reconnect", func(t *ldtest.T) {
+		skipIfSynchronizersPark(t)
 		for _, status := range unrecoverableErrors {
 			t.Run(fmt.Sprintf("error %d", status), func(t *ldtest.T) {
 				dataSystem := NewSDKDataSystemWithoutEndpoints(t, dataV1)
