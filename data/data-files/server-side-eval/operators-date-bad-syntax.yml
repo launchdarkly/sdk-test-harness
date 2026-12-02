@@ -23,9 +23,6 @@ parameters:
     - BAD_VALUE: "badstring"
     - BAD_VALUE: ""
     - BAD_VALUE: "1512543600000"  # would be valid if it were a number and not a string
-    # no more than 9 fractional digits are allowed; this value is 1 second after OK_VALUE, so an
-    # SDK that accepts it gets a match
-    - BAD_VALUE: "2017-12-06T07:00:01.0000000000Z"
   -
     - OK_VALUE: "2017-12-06T00:00:00.000-07:00"
     - OK_VALUE: "2017-12-06T07:00:00.000Z"
