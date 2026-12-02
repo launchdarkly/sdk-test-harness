@@ -115,6 +115,11 @@ const (
 	// capability from all SDK test services once it is ubiquitous.
 	CapabilityFDv1Fallback = "fdv1-fallback"
 
+	// CapabilityRetryConformanceFDv2 indicates that the SDK's FDv2 data system parks a synchronizer
+	// after an unexpected failure, such as a 401, and tries it again later, as the RETRY
+	// specification requires. It gates the "synchronizer parking" tests.
+	CapabilityRetryConformanceFDv2 = "retry-conformance-fdv2"
+
 	// CapabilityFlagOverrides means the SDK supports reading flag and segment overrides from local
 	// JSON/YAML files that are overlaid on LaunchDarkly data per-key at evaluation time.
 	CapabilityFlagOverrides = "flag-overrides"

@@ -97,6 +97,7 @@ type IncomingRequestInfo struct {
 	Body    []byte
 	Context context.Context
 	Cancel  context.CancelFunc
+	Time    time.Time
 }
 
 func newMockEndpointsManager(host string, services map[string]int, logger framework.Logger) *mockEndpointsManager {
@@ -150,6 +151,7 @@ func (m *mockEndpointsManager) newMockEndpoint(
 }
 
 func (m *mockEndpointsManager) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	received := time.Now()
 	if !strings.HasPrefix(r.URL.Path, endpointPathPrefix) {
 		m.logger.Printf("Received request for unrecognized URL path %s", r.URL.Path)
 		w.WriteHeader(404)
@@ -207,6 +209,7 @@ func (m *mockEndpointsManager) serveHTTP(w http.ResponseWriter, r *http.Request)
 		Body:    body,
 		Context: ctx,
 		Cancel:  canceller,
+		Time:    received,
 	}
 
 	e.lock.Lock()
