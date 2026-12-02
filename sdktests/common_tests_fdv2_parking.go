@@ -21,13 +21,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A first park lasts 2.5 to 5 minutes and a second park 5 to 10 minutes, +/- parkMargin.
+// A first park lasts 2.5 to 5 minutes, a second 5 to 10, and a third 10 to 20, +/- parkMargin.
 const (
 	parkMargin        = 10 * time.Second
 	firstParkMinimum  = 2*time.Minute + 30*time.Second - parkMargin
 	firstParkMaximum  = 5*time.Minute + parkMargin
 	secondParkMinimum = 5*time.Minute - parkMargin
 	secondParkMaximum = 10*time.Minute + parkMargin
+	thirdParkMinimum  = 10*time.Minute - parkMargin
+	thirdParkMaximum  = 20*time.Minute + parkMargin
 )
 
 // After a park, the SDK waits 0.5 to 1 second, so allow 50 ms early and 4 seconds late.
@@ -82,6 +84,7 @@ func (c CommonStreamingTests) RunSynchronizerParkingTests(t *ldtest.T) {
 
 	t.Run("retries a parked synchronizer when its park ends", c.RetryWhenParkEnds)
 	t.Run("makes a second park in a row longer", c.LongerSecondPark)
+	t.Run("makes repeated poll parks longer", c.LongerPollParks)
 	t.Run("resets the park length after a healthy stream", c.HealthyStreamResetsPark)
 	t.Run("does not reset the park length after a short stream", c.ShortStreamKeepsPark)
 	t.Run("resets the park length after two successful polls", c.TwoPollsResetPark)
@@ -357,6 +360,36 @@ func (c CommonStreamingTests) LongerSecondPark(t *ldtest.T) {
 	failed1 := requireStreamConnection(t, endpoint, promptRequestTimeout)
 	failed2 := requireRequestBetween(t, endpoint, failed1.Time, firstParkMinimum, firstParkMaximum)
 	_ = requireRequestBetween(t, endpoint, failed2.Time, secondParkMinimum, secondParkMaximum)
+}
+
+// LongerPollParks checks that repeated unexpected failures of a poll make each park longer.
+func (c CommonStreamingTests) LongerPollParks(t *ldtest.T) {
+	t.LongRunning()
+	interval := NewCommonPollingTests(t, "synchronizerParking").pollIntervals(t).Min
+	if interval < firstParkMinimum {
+		t.SkipWithReason("this SDK retries a failed poll before any park can end, " +
+			"so a first park already shows the difference")
+	}
+
+	unauthorized := httphelpers.HandlerWithStatus(401)
+	handler := httphelpers.SequentialHandler(
+		unauthorized,                  // 1st: unexpected error
+		unauthorized,                  // 2nd: unexpected error after the first park
+		unauthorized,                  // 3rd: unexpected error after the second park
+		c.newPoll(t, 1, initialValue), // 4th: valid data after the third park
+	)
+	endpoint := newSynchronizerEndpoint(t, "polling service", handler)
+	intervalMS := uint64(interval.Milliseconds()) //nolint:gosec
+	_ = c.newParkingClient(t, WithPollingSynchronizer(servicedef.SDKConfigPollingParams{
+		BaseURI:        endpoint.BaseURL(),
+		PollIntervalMS: o.Some(ldtime.UnixMillisecondTime(intervalMS)),
+	}))
+
+	failed1 := endpoint.RequireConnection(t, promptRequestTimeout)
+	failed2 := requireRequestBetween(t, endpoint, failed1.Time, firstParkMinimum, firstParkMaximum)
+	failed3 := requireRequestBetween(t, endpoint, failed2.Time, secondParkMinimum, secondParkMaximum)
+	// A normal retry would come at the 5-minute poll interval, long before the third park can end.
+	_ = requireRequestBetween(t, endpoint, failed3.Time, thirdParkMinimum, thirdParkMaximum)
 }
 
 // HealthyStreamResetsPark checks that 60 seconds of healthy streaming reset the park length.
