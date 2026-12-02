@@ -70,6 +70,7 @@ func (c CommonStreamingTests) RunSynchronizerParkingTests(t *ldtest.T) {
 	t.Run("fails over at once on an unexpected failure", c.ImmediateFailover)
 	t.Run("does not retry a parked synchronizer at the normal rate", c.NoRetryWhileParked)
 	t.Run("Retry-After does not shorten a park", c.ShortRetryAfter)
+	t.Run("does not park after a normal failure", c.NormalFailure)
 }
 
 // ImmediateFailover checks that the SDK moves to the next synchronizer at once.
@@ -198,6 +199,24 @@ func (c CommonStreamingTests) ShortRetryAfter(t *ldtest.T) {
 	_ = requireStreamConnection(t, endpoint, promptRequestTimeout)
 	// The server asks for a retry after 1 second, but a park lasts at least 2.5 minutes.
 	endpoint.RequireNoMoreConnections(t, quietWindow)
+}
+
+// NormalFailure checks that a 503 makes the SDK retry the same synchronizer instead of parking it.
+func (c CommonStreamingTests) NormalFailure(t *ldtest.T) {
+	handler := httphelpers.SequentialHandler(
+		httphelpers.HandlerWithStatus(503), // 1st: normal error
+		c.newStream(t, 1, initialValue),    // 2nd: valid data
+	)
+	firstEndpoint := c.newStreamEndpoint(t, "first streaming service", handler)
+	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", c.newStream(t, 2, finalValue))
+	client := c.newParkingClient(t,
+		WithStreamingSynchronizer(baseStreamConfig(firstEndpoint)),
+		WithStreamingSynchronizer(baseStreamConfig(secondEndpoint)))
+
+	_ = requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+	_ = requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+	requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
+	secondEndpoint.RequireNoMoreConnections(t, quietWindow)
 }
 
 // newParkingClient creates a client that does not wait to initialize, since a park can delay that.
