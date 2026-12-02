@@ -68,6 +68,7 @@ func (c CommonStreamingTests) RunSynchronizerParkingTests(t *ldtest.T) {
 	t.RequireCapability(servicedef.CapabilityRetryConformanceFDv2)
 
 	t.Run("fails over at once on an unexpected failure", c.ImmediateFailover)
+	t.Run("does not retry a parked synchronizer at the normal rate", c.NoRetryWhileParked)
 }
 
 // ImmediateFailover checks that the SDK moves to the next synchronizer at once.
@@ -135,6 +136,49 @@ func (c CommonStreamingTests) ImmediateFailover(t *ldtest.T) {
 
 				failed := firstEndpoint.RequireConnection(t, promptRequestTimeout)
 				requireFailover(t, client, secondEndpoint, failed)
+			})
+		}
+	})
+}
+
+// NoRetryWhileParked checks that after an unexpected failure, the SDK waits longer than normal to
+// retry a stream. There is no polling case, because a poll normally waits its poll interval: at
+// least 30 seconds, which is too long here, and 5 minutes on mobile, which no first park exceeds.
+func (c CommonStreamingTests) NoRetryWhileParked(t *ldtest.T) {
+	if c.isClientSide {
+		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
+	}
+
+	t.Run("streaming initial connect", func(t *ldtest.T) {
+		for _, status := range unexpectedStatuses() {
+			t.Run(fmt.Sprintf("error %d", status), func(t *ldtest.T) {
+				endpoint := c.newStreamEndpoint(t, "streaming service", httphelpers.HandlerWithStatus(status))
+				_ = c.newParkingClient(t, WithStreamingSynchronizer(baseStreamConfig(endpoint)))
+
+				_ = requireStreamConnection(t, endpoint, promptRequestTimeout)
+				// The stream's initial retry delay is 1 ms, so a normal retry would come within milliseconds.
+				endpoint.RequireNoMoreConnections(t, quietWindow)
+			})
+		}
+	})
+
+	t.Run("streaming reconnect", func(t *ldtest.T) {
+		for _, status := range unexpectedStatuses() {
+			t.Run(fmt.Sprintf("error %d", status), func(t *ldtest.T) {
+				handler := httphelpers.SequentialHandler(
+					c.newStream(t, 1, initialValue),       // 1st: valid data
+					httphelpers.HandlerWithStatus(status), // 2nd: unexpected error on reconnect
+				)
+				endpoint := c.newStreamEndpoint(t, "streaming service", handler)
+				client := c.newParkingClient(t, WithStreamingSynchronizer(baseStreamConfig(endpoint)))
+
+				request1 := requireStreamConnection(t, endpoint, promptRequestTimeout)
+				requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
+				request1.Cancel()
+
+				_ = requireStreamConnection(t, endpoint, promptRequestTimeout)
+				// The stream's initial retry delay is 1 ms, so a normal retry would come within milliseconds.
+				endpoint.RequireNoMoreConnections(t, quietWindow)
 			})
 		}
 	})
