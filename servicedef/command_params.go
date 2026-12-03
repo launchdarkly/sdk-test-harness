@@ -29,6 +29,7 @@ const (
 	CommandRegisterFlagValueChangeListener = "registerFlagValueChangeListener"
 	CommandUnregisterListener              = "unregisterListener"
 	CommandUpdateTestData                  = "updateTestData"
+	CommandPostfork                        = "postfork"
 )
 
 type ValueType string

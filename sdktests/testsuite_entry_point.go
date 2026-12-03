@@ -98,6 +98,7 @@ func doAllServerSideTests(t *ldtest.T) {
 	t.Run("persistent data store", doServerSidePersistentTests)
 	t.Run("flag overrides", doServerSideFlagOverridesTests)
 	t.Run("malformed data", doServerSideMalformedDataTests)
+	t.Run("postfork", doServerSidePostforkTests)
 }
 
 func doAllClientSideTests(t *ldtest.T) {
