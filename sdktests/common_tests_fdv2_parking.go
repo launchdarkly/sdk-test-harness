@@ -48,6 +48,9 @@ const (
 	// fallbackConditionTimeout is a generous limit, because each SDK has its own fallback condition.
 	fallbackConditionTimeout = 3 * time.Minute
 
+	// recoveryConditionMinimum is the earliest that a 5-minute recovery condition can be met, less a margin.
+	recoveryConditionMinimum = 5*time.Minute - 10*time.Second
+
 	// recoveryConditionTimeout allows for a 5-minute recovery condition checked every 10 seconds.
 	recoveryConditionTimeout = 5*time.Minute + 15*time.Second
 
@@ -498,7 +501,7 @@ func (c CommonStreamingTests) RecoveryAfterPark(t *ldtest.T) {
 		WithStreamingSynchronizer(baseStreamConfig(secondEndpoint)),
 		WithStreamingSynchronizer(baseStreamConfig(thirdEndpoint)))
 
-	failed := requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+	_ = requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
 	_ = requireStreamConnection(t, secondEndpoint, promptRequestTimeout)
 	_ = requireStreamConnection(t, secondEndpoint, promptRequestTimeout)
 	thirdRequest := requireStreamConnection(t, thirdEndpoint, fallbackConditionTimeout)
@@ -506,8 +509,7 @@ func (c CommonStreamingTests) RecoveryAfterPark(t *ldtest.T) {
 	keepStreamAlive(t, thirdStream)
 
 	// The SDK returns to the first synchronizer when the third one meets its recovery condition.
-	_ = requireRequestBetween(t, firstEndpoint, failed.Time,
-		firstParkMinimum, thirdRequest.Time.Add(recoveryConditionTimeout).Sub(failed.Time))
+	_ = requireRequestBetween(t, firstEndpoint, thirdRequest.Time, recoveryConditionMinimum, recoveryConditionTimeout)
 	requireFlagValue(t, client, c.flagEvaluationContext, updatedValue)
 	secondEndpoint.RequireNoMoreConnections(t, quietWindow)
 }
