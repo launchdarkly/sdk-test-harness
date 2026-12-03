@@ -486,7 +486,11 @@ func (c CommonStreamingTests) RecoveryAfterPark(t *ldtest.T) {
 		c.newStream(t, 2, updatedValue),    // 2nd: valid data after the recovery
 	)
 	firstEndpoint := c.newStreamEndpoint(t, "first streaming service", firstHandler)
-	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", hangingHandler())
+	secondHandler := httphelpers.SequentialHandler(
+		httphelpers.HandlerWithStatus(503), // 1st: normal error, which starts the fallback condition
+		hangingHandler(),                   // 2nd: no answer, so the SDK does not retry again
+	)
+	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", secondHandler)
 	thirdStream := c.newStream(t, 1, initialValue)
 	thirdEndpoint := c.newStreamEndpoint(t, "third streaming service", thirdStream)
 	client := c.newParkingClient(t,
@@ -495,6 +499,7 @@ func (c CommonStreamingTests) RecoveryAfterPark(t *ldtest.T) {
 		WithStreamingSynchronizer(baseStreamConfig(thirdEndpoint)))
 
 	failed := requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+	_ = requireStreamConnection(t, secondEndpoint, promptRequestTimeout)
 	_ = requireStreamConnection(t, secondEndpoint, promptRequestTimeout)
 	thirdRequest := requireStreamConnection(t, thirdEndpoint, fallbackConditionTimeout)
 	requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
@@ -514,7 +519,11 @@ func (c CommonStreamingTests) NextAfterPark(t *ldtest.T) {
 		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
 	}
 
-	firstEndpoint := c.newStreamEndpoint(t, "first streaming service", hangingHandler())
+	firstHandler := httphelpers.SequentialHandler(
+		httphelpers.HandlerWithStatus(503), // 1st: normal error, which starts the fallback condition
+		hangingHandler(),                   // 2nd: no answer, so the SDK does not retry again
+	)
+	firstEndpoint := c.newStreamEndpoint(t, "first streaming service", firstHandler)
 	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", httphelpers.HandlerWithStatus(401))
 	thirdEndpoint := c.newStreamEndpoint(t, "third streaming service", c.newStream(t, 1, initialValue))
 	client := c.newParkingClient(t,
@@ -523,7 +532,8 @@ func (c CommonStreamingTests) NextAfterPark(t *ldtest.T) {
 		WithStreamingSynchronizer(baseStreamConfig(thirdEndpoint)))
 
 	_ = requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
-	// The first synchronizer hangs until it trips its fallback condition, so the second one starts.
+	_ = requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+	// The first synchronizer stays interrupted until it trips its fallback condition, so the second one starts.
 	failed := requireStreamConnection(t, secondEndpoint, fallbackConditionTimeout)
 	_ = requireRequestBetween(t, thirdEndpoint, failed.Time, failoverDelayMinimum, failoverDelayMaximum)
 	requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
@@ -568,17 +578,24 @@ func (c CommonStreamingTests) FallbackWrapsAround(t *ldtest.T) {
 	t.LongRunning()
 
 	firstHandler := httphelpers.SequentialHandler(
-		hangingHandler(),                // 1st: hangs until the fallback condition
-		c.newStream(t, 1, initialValue), // 2nd: valid data after the wrap-around
+		httphelpers.HandlerWithStatus(503), // 1st: normal error, which starts the fallback condition
+		hangingHandler(),                   // 2nd: no answer, so the SDK does not retry again
+		c.newStream(t, 1, initialValue),    // 3rd: valid data after the wrap-around
 	)
 	firstEndpoint := c.newStreamEndpoint(t, "first streaming service", firstHandler)
-	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", hangingHandler())
+	secondHandler := httphelpers.SequentialHandler(
+		httphelpers.HandlerWithStatus(503), // 1st: normal error, which starts the fallback condition
+		hangingHandler(),                   // 2nd: no answer, so the SDK does not retry again
+	)
+	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", secondHandler)
 	client := c.newParkingClient(t,
 		WithStreamingSynchronizer(baseStreamConfig(firstEndpoint)),
 		WithStreamingSynchronizer(baseStreamConfig(secondEndpoint)))
 
 	_ = requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
+	_ = requireStreamConnection(t, firstEndpoint, promptRequestTimeout)
 	_ = requireStreamConnection(t, secondEndpoint, fallbackConditionTimeout)
+	_ = requireStreamConnection(t, secondEndpoint, promptRequestTimeout)
 	_ = requireStreamConnection(t, firstEndpoint, fallbackConditionTimeout)
 	requireFlagValue(t, client, c.flagEvaluationContext, initialValue)
 }
