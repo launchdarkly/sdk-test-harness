@@ -1263,6 +1263,19 @@ func hangingHandler() http.Handler {
 	})
 }
 
+// silentStreamHandler returns a handler that opens a stream and sends no events. The request ends
+// when the SDK closes the connection or the endpoint is closed.
+func silentStreamHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		<-r.Context().Done()
+	})
+}
+
 // keepStreamAlive sends a heartbeat on the stream every 2 minutes until the test ends, so that the
 // SDK's read timeout does not close a stream that has no other events.
 func keepStreamAlive(t *ldtest.T, stream *mockld.StreamingService) {

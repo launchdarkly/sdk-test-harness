@@ -488,7 +488,7 @@ func (c CommonStreamingTests) RecoveryAfterPark(t *ldtest.T) {
 	firstEndpoint := c.newStreamEndpoint(t, "first streaming service", firstHandler)
 	secondHandler := httphelpers.SequentialHandler(
 		httphelpers.HandlerWithStatus(503), // 1st: normal error, which starts the fallback condition
-		hangingHandler(),                   // 2nd: no answer, so the SDK does not retry again
+		silentStreamHandler(),              // 2nd: an open stream with no data, so the SDK does not retry
 	)
 	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", secondHandler)
 	thirdStream := c.newStream(t, 1, initialValue)
@@ -521,7 +521,7 @@ func (c CommonStreamingTests) NextAfterPark(t *ldtest.T) {
 
 	firstHandler := httphelpers.SequentialHandler(
 		httphelpers.HandlerWithStatus(503), // 1st: normal error, which starts the fallback condition
-		hangingHandler(),                   // 2nd: no answer, so the SDK does not retry again
+		silentStreamHandler(),              // 2nd: an open stream with no data, so the SDK does not retry
 	)
 	firstEndpoint := c.newStreamEndpoint(t, "first streaming service", firstHandler)
 	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", httphelpers.HandlerWithStatus(401))
@@ -579,13 +579,13 @@ func (c CommonStreamingTests) FallbackWrapsAround(t *ldtest.T) {
 
 	firstHandler := httphelpers.SequentialHandler(
 		httphelpers.HandlerWithStatus(503), // 1st: normal error, which starts the fallback condition
-		hangingHandler(),                   // 2nd: no answer, so the SDK does not retry again
+		silentStreamHandler(),              // 2nd: an open stream with no data, so the SDK does not retry
 		c.newStream(t, 1, initialValue),    // 3rd: valid data after the wrap-around
 	)
 	firstEndpoint := c.newStreamEndpoint(t, "first streaming service", firstHandler)
 	secondHandler := httphelpers.SequentialHandler(
 		httphelpers.HandlerWithStatus(503), // 1st: normal error, which starts the fallback condition
-		hangingHandler(),                   // 2nd: no answer, so the SDK does not retry again
+		silentStreamHandler(),              // 2nd: an open stream with no data, so the SDK does not retry
 	)
 	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", secondHandler)
 	client := c.newParkingClient(t,
