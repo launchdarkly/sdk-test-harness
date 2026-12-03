@@ -28,15 +28,19 @@ func doServerSidePostforkTests(t *ldtest.T) {
 }
 
 // doServerSidePostforkFDv2ReuseTest checks that postfork keeps the flag data and the selector
-// that the client had before the command. The client must evaluate with that data at once, must
-// not run its initializers again, and must send the selector state as the basis of its next
-// stream request. It must then apply the changes that the resumed stream sends.
+// that the client had before the command. The parent stream changes the data and the selector
+// after the initializer, so the test can tell the latest selector from the initializer selector.
+// The client must evaluate with the latest data at once, must not run its initializers again,
+// and must send the latest selector state as the basis of its next stream request. It must then
+// apply the changes that the resumed stream sends.
 func doServerSidePostforkFDv2ReuseTest(t *ldtest.T) {
 	const (
-		flagKey     = "flag-key"
-		parentState = "parent-state"
-		childState  = "child-state"
+		flagKey            = "flag-key"
+		parentState        = "parent-state"
+		updatedParentState = "parent-state-2"
+		childState         = "child-state"
 	)
+	initialValue := ldvalue.String("initial value")
 	inheritedValue := ldvalue.String("inherited value")
 	changedValue := ldvalue.String("changed value")
 	fallbackValue := ldvalue.String("default value")
@@ -49,14 +53,15 @@ func doServerSidePostforkFDv2ReuseTest(t *ldtest.T) {
 
 	// The polling initializer gives the client a full payload with a selector.
 	initialData := mockld.FDv2SDKDataFromServerSDKData(
-		mockld.NewServerSDKDataBuilder().RawFlag(flagKey, makeFlag(1, inheritedValue)).Build(),
+		mockld.NewServerSDKDataBuilder().RawFlag(flagKey, makeFlag(1, initialValue)).Build(),
 		"xfer-full", "payload-missing", parentState,
 	)
 	initDataSystem := NewSDKDataSystemCustom(t, initialData, DataSystemOptionPollingInitializer(initialData))
 	initDataSystem.CreateEndpoints()
 	initEndpoint := initDataSystem.Initializers[0].Endpoint()
 
-	// The first stream connection tells the client that its data is up to date. The second stream
+	// The first stream connection tells the client that its data is up to date. Then the test pushes
+	// a change to it, which gives the client a new selector. The second stream
 	// connection, which the client makes after postfork, sends nothing until the test pushes a change.
 	upToDate := mockld.FDv2SDKDataFromServerSDKData(
 		mockld.NewServerSDKDataBuilder().Build(), "none", "up-to-date", parentState)
@@ -77,7 +82,17 @@ func doServerSidePostforkFDv2ReuseTest(t *ldtest.T) {
 	parentRequest := streamEndpoint.RequireConnection(t, time.Second*5)
 	m.In(t).For("basis before postfork").
 		Assert(parentRequest.URL.Query().Get("basis"), m.Equal(parentState))
-	m.In(t).Require(basicEvaluateFlag(t, client, flagKey, context, fallbackValue), m.JSONEqual(inheritedValue))
+	m.In(t).Require(basicEvaluateFlag(t, client, flagKey, context, fallbackValue), m.JSONEqual(initialValue))
+
+	parentStream.PushServerIntent("xfer-changes", "stale")
+	parentStream.PushUpdate("flag", flagKey, 2, makeFlag(2, inheritedValue))
+	parentStream.PushPayloadTransferred(updatedParentState, 2)
+
+	h.RequireEventually(t, func() bool {
+		value := basicEvaluateFlag(t, client, flagKey, context, fallbackValue)
+		pass, _ := m.JSONEqual(inheritedValue).Test(value)
+		return pass
+	}, time.Second*5, time.Millisecond*20, "the client did not apply the change from the parent stream")
 
 	client.Postfork(t)
 
@@ -87,7 +102,7 @@ func doServerSidePostforkFDv2ReuseTest(t *ldtest.T) {
 
 	childRequest := streamEndpoint.RequireConnection(t, time.Second*5)
 	m.In(t).For("basis after postfork").
-		Assert(childRequest.URL.Query().Get("basis"), m.Equal(parentState))
+		Assert(childRequest.URL.Query().Get("basis"), m.Equal(updatedParentState))
 
 	initEndpoint.RequireNoMoreConnections(t, time.Millisecond*500)
 
@@ -95,8 +110,8 @@ func doServerSidePostforkFDv2ReuseTest(t *ldtest.T) {
 		Assert(basicEvaluateFlag(t, client, flagKey, context, fallbackValue), m.JSONEqual(inheritedValue))
 
 	childStream.PushServerIntent("xfer-changes", "stale")
-	childStream.PushUpdate("flag", flagKey, 2, makeFlag(2, changedValue))
-	childStream.PushPayloadTransferred(childState, 2)
+	childStream.PushUpdate("flag", flagKey, 3, makeFlag(3, changedValue))
+	childStream.PushPayloadTransferred(childState, 3)
 
 	h.RequireEventually(t, func() bool {
 		value := basicEvaluateFlag(t, client, flagKey, context, fallbackValue)
