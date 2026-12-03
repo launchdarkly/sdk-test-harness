@@ -268,7 +268,7 @@ func (c CommonStreamingTests) DirectiveOn401(t *ldtest.T) {
 	secondEndpoint := c.newStreamEndpoint(t, "second streaming service", c.newStream(t, 2, finalValue))
 	fdv1Endpoint := newSynchronizerEndpoint(t, "FDv1 polling service",
 		httphelpers.HandlerWithResponse(200, http.Header{"Content-Type": []string{"application/json"}},
-			fdv1FallbackBody(t, c, "flag-key", 1, updatedValue)))
+			fdv1FallbackBody(t, c, updatedValue)))
 	_ = c.newParkingClient(t,
 		WithServiceEndpoints(servicedef.SDKConfigServiceEndpointsParams{
 			Streaming: firstEndpoint.BaseURL(),
@@ -551,7 +551,7 @@ func (c CommonStreamingTests) FDv1FallbackPark(t *ldtest.T) {
 	streamEndpoint := c.newStreamEndpoint(t, "streaming service",
 		httphelpers.HandlerWithResponse(500, http.Header{"X-LD-FD-Fallback": []string{"true"}}, nil))
 	fdv1Data := httphelpers.HandlerWithResponse(200, http.Header{"Content-Type": []string{"application/json"}},
-		fdv1FallbackBody(t, c, "flag-key", 1, updatedValue))
+		fdv1FallbackBody(t, c, updatedValue))
 	fdv1Handler := httphelpers.SequentialHandler(
 		httphelpers.HandlerWithStatus(401), // 1st: unexpected error
 		fdv1Data,                           // 2nd: valid data after the park

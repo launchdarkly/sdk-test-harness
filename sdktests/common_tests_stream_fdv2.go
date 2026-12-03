@@ -29,21 +29,17 @@ import (
 // mobile and JS client FDv1 polling returns a flat map of flag-key to evaluation result.
 // Tests use this to stand up a realistic FDv1 Fallback Synchronizer endpoint regardless
 // of SDK kind.
-func fdv1FallbackBody(
-	t *ldtest.T, c CommonStreamingTests, flagKey string,
-	version int,
-	value ldvalue.Value,
-) []byte {
+func fdv1FallbackBody(t *ldtest.T, c CommonStreamingTests, value ldvalue.Value) []byte {
 	t.Helper()
 	var body any
 	if c.isClientSide {
 		body = mockld.ClientSDKData{
-			flagKey: c.makeClientSideFlag(flagKey, version, value).ClientSDKFlag,
+			"flag-key": c.makeClientSideFlag("flag-key", 1, value).ClientSDKFlag,
 		}
 	} else {
 		body = map[string]any{
 			"flags": map[string]json.RawMessage{
-				flagKey: c.makeFlagData(flagKey, version, value),
+				"flag-key": c.makeFlagData("flag-key", 1, value),
 			},
 			"segments": map[string]json.RawMessage{},
 		}
@@ -488,7 +484,7 @@ func (c CommonStreamingTests) DirectiveOnStreamingErrorEngagesFDv1(t *ldtest.T) 
 	fdv1Value := ldvalue.String("value-from-fdv1")
 	fdv1Handler, fdv1Channel := httphelpers.RecordingHandler(
 		httphelpers.HandlerWithResponse(200, http.Header{"Content-Type": []string{"application/json"}},
-			fdv1FallbackBody(t, c, "flag-key", 1, fdv1Value)))
+			fdv1FallbackBody(t, c, fdv1Value)))
 	fdv1Endpoint := requireContext(t).harness.NewMockEndpoint(fdv1Handler, t.DebugLogger(),
 		harness.MockEndpointDescription("FDv1 polling service"))
 	t.Defer(fdv1Endpoint.Close)
@@ -678,7 +674,7 @@ func (c CommonStreamingTests) DirectiveOnPollingInitializerSkipsSynchronizers(t 
 	fdv1Value := ldvalue.String("value-from-fdv1")
 	fdv1Handler, fdv1Channel := httphelpers.RecordingHandler(
 		httphelpers.HandlerWithResponse(200, http.Header{"Content-Type": []string{"application/json"}},
-			fdv1FallbackBody(t, c, "flag-key", 1, fdv1Value)))
+			fdv1FallbackBody(t, c, fdv1Value)))
 	fdv1Endpoint := requireContext(t).harness.NewMockEndpoint(fdv1Handler, t.DebugLogger(),
 		harness.MockEndpointDescription("FDv1 polling service"))
 	t.Defer(fdv1Endpoint.Close)
@@ -869,7 +865,7 @@ func (c CommonStreamingTests) DirectedFallbackIsTerminal(t *ldtest.T) {
 	fdv1Value := ldvalue.String("value-from-fdv1")
 	fdv1Handler, _ := httphelpers.RecordingHandler(
 		httphelpers.HandlerWithResponse(200, http.Header{"Content-Type": []string{"application/json"}},
-			fdv1FallbackBody(t, c, "flag-key", 1, fdv1Value)))
+			fdv1FallbackBody(t, c, fdv1Value)))
 	fdv1Endpoint := requireContext(t).harness.NewMockEndpoint(fdv1Handler, t.DebugLogger(),
 		harness.MockEndpointDescription("FDv1 polling service"))
 	t.Defer(fdv1Endpoint.Close)
