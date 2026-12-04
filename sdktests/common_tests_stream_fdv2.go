@@ -29,21 +29,17 @@ import (
 // mobile and JS client FDv1 polling returns a flat map of flag-key to evaluation result.
 // Tests use this to stand up a realistic FDv1 Fallback Synchronizer endpoint regardless
 // of SDK kind.
-func fdv1FallbackBody(
-	t *ldtest.T, c CommonStreamingTests, flagKey string,
-	version int,
-	value ldvalue.Value,
-) []byte {
+func fdv1FallbackBody(t *ldtest.T, c CommonStreamingTests, value ldvalue.Value) []byte {
 	t.Helper()
 	var body any
 	if c.isClientSide {
 		body = mockld.ClientSDKData{
-			flagKey: c.makeClientSideFlag(flagKey, version, value).ClientSDKFlag,
+			"flag-key": c.makeClientSideFlag("flag-key", 1, value).ClientSDKFlag,
 		}
 	} else {
 		body = map[string]any{
 			"flags": map[string]json.RawMessage{
-				flagKey: c.makeFlagData(flagKey, version, value),
+				"flag-key": c.makeFlagData("flag-key", 1, value),
 			},
 			"segments": map[string]json.RawMessage{},
 		}
@@ -121,6 +117,7 @@ func (c CommonStreamingTests) FDv2(t *ldtest.T) {
 	t.Run("permanent fallback with recovery", c.PermanentFallbackWithRecovery)
 	t.Run("FDv1 fallback directive", c.FDv1FallbackDirective)
 	t.Run("payloads without a selector", c.NoSelector)
+	t.Run("synchronizer parking", c.RunSynchronizerParkingTests)
 }
 
 func (c CommonStreamingTests) StateTransitions(t *ldtest.T) {
@@ -251,11 +248,7 @@ func (c CommonStreamingTests) RecoverableFallbackToSecondarySynchronizer(t *ldte
 	// This tests the recoverable fallback scenario where the first synchronizer is NOT removed
 	// from the list (unlike non-recoverable 4xx errors), but we still fall back to the secondary
 	// after failing to initialize within the timeout period (10+ seconds).
-	hangingHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Never respond - simulates a hanging connection
-		select {}
-	})
-	hangingEndpoint := requireContext(t).harness.NewMockEndpoint(hangingHandler, t.DebugLogger(),
+	hangingEndpoint := requireContext(t).harness.NewMockEndpoint(hangingHandler(), t.DebugLogger(),
 		harness.MockEndpointDescription("hanging streaming service"))
 	t.Defer(hangingEndpoint.Close)
 
@@ -284,6 +277,7 @@ func (c CommonStreamingTests) RecoverableFallbackToSecondarySynchronizer(t *ldte
 }
 
 func (c CommonStreamingTests) PermanentFallbackToSecondarySynchronizer(t *ldtest.T) {
+	skipIfSynchronizersPark(t)
 	if c.isClientSide {
 		t.RequireCapability(servicedef.CapabilityClientEventSourceHTTPErrors)
 	}
@@ -329,21 +323,15 @@ func (c CommonStreamingTests) RecoverableFallbackWithRecovery(t *ldtest.T) {
 	// After 5 minutes, SDK should recover back to the first synchronizer.
 
 	// First synchronizer: hangs on first connection, serves data on recovery
-	hangingHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {}
-	})
 	recoveryData := c.makeSDKDataWithFlag(2, updatedValue)
 	recoveryStream := mockld.NewStreamingService(recoveryData, requireContext(t).sdkKind, t.DebugLogger())
-	firstHandler := httphelpers.SequentialHandler(hangingHandler, recoveryStream)
+	firstHandler := httphelpers.SequentialHandler(hangingHandler(), recoveryStream)
 	firstEndpoint := requireContext(t).harness.NewMockEndpoint(firstHandler, t.DebugLogger(),
 		harness.MockEndpointDescription("first streaming service"))
 	t.Defer(firstEndpoint.Close)
 
 	// Second synchronizer hangs
-	secondHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {}
-	})
-	secondEndpoint := requireContext(t).harness.NewMockEndpoint(secondHandler, t.DebugLogger(),
+	secondEndpoint := requireContext(t).harness.NewMockEndpoint(hangingHandler(), t.DebugLogger(),
 		harness.MockEndpointDescription("second streaming service"))
 	t.Defer(secondEndpoint.Close)
 
@@ -372,22 +360,8 @@ func (c CommonStreamingTests) RecoverableFallbackWithRecovery(t *ldtest.T) {
 	expectedEvaluations := map[string]ldvalue.Value{"flag-key": initialValue}
 	validatePayloadReceived(t, thirdEndpoint, client, c.flagEvaluationContext, "", expectedEvaluations)
 
-	// Send periodic heartbeats to keep the third stream connection alive
-	// (prevents SSE read timeout from firing before recovery condition is met)
-	stopHeartbeats := make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(2 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				thirdStream.PushHeartbeat()
-			case <-stopHeartbeats:
-				return
-			}
-		}
-	}()
-	defer close(stopHeartbeats)
+	// Keep the third stream connection alive until the recovery condition is met
+	keepStreamAlive(t, thirdStream)
 
 	// Wait for recovery period (5 minutes + buffer)
 	time.Sleep(5*time.Minute + 15*time.Second)
@@ -400,6 +374,7 @@ func (c CommonStreamingTests) RecoverableFallbackWithRecovery(t *ldtest.T) {
 }
 
 func (c CommonStreamingTests) PermanentFallbackWithRecovery(t *ldtest.T) {
+	skipIfSynchronizersPark(t)
 	t.LongRunning()
 
 	// This test verifies that after a permanent removal (non-recoverable error), the SDK
@@ -419,12 +394,9 @@ func (c CommonStreamingTests) PermanentFallbackWithRecovery(t *ldtest.T) {
 	t.Defer(firstEndpoint.Close)
 
 	// Second synchronizer: hangs on first connection, serves data on recovery
-	hangingHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {}
-	})
 	recoveryData := c.makeSDKDataWithFlag(2, updatedValue)
 	recoveryStream := mockld.NewStreamingService(recoveryData, requireContext(t).sdkKind, t.DebugLogger())
-	secondHandler := httphelpers.SequentialHandler(hangingHandler, recoveryStream)
+	secondHandler := httphelpers.SequentialHandler(hangingHandler(), recoveryStream)
 	secondEndpoint := requireContext(t).harness.NewMockEndpoint(secondHandler, t.DebugLogger(),
 		harness.MockEndpointDescription("second streaming service"))
 	t.Defer(secondEndpoint.Close)
@@ -454,22 +426,8 @@ func (c CommonStreamingTests) PermanentFallbackWithRecovery(t *ldtest.T) {
 	expectedEvaluations := map[string]ldvalue.Value{"flag-key": initialValue}
 	validatePayloadReceived(t, thirdEndpoint, client, c.flagEvaluationContext, "", expectedEvaluations)
 
-	// Send periodic heartbeats to keep the third stream connection alive
-	// (prevents SSE read timeout from firing before recovery condition is met)
-	stopHeartbeats := make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(2 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				thirdStream.PushHeartbeat()
-			case <-stopHeartbeats:
-				return
-			}
-		}
-	}()
-	defer close(stopHeartbeats)
+	// Keep the third stream connection alive until the recovery condition is met
+	keepStreamAlive(t, thirdStream)
 
 	// Wait for recovery period (5 minutes + buffer)
 	time.Sleep(5*time.Minute + 15*time.Second)
@@ -526,7 +484,7 @@ func (c CommonStreamingTests) DirectiveOnStreamingErrorEngagesFDv1(t *ldtest.T) 
 	fdv1Value := ldvalue.String("value-from-fdv1")
 	fdv1Handler, fdv1Channel := httphelpers.RecordingHandler(
 		httphelpers.HandlerWithResponse(200, http.Header{"Content-Type": []string{"application/json"}},
-			fdv1FallbackBody(t, c, "flag-key", 1, fdv1Value)))
+			fdv1FallbackBody(t, c, fdv1Value)))
 	fdv1Endpoint := requireContext(t).harness.NewMockEndpoint(fdv1Handler, t.DebugLogger(),
 		harness.MockEndpointDescription("FDv1 polling service"))
 	t.Defer(fdv1Endpoint.Close)
@@ -716,7 +674,7 @@ func (c CommonStreamingTests) DirectiveOnPollingInitializerSkipsSynchronizers(t 
 	fdv1Value := ldvalue.String("value-from-fdv1")
 	fdv1Handler, fdv1Channel := httphelpers.RecordingHandler(
 		httphelpers.HandlerWithResponse(200, http.Header{"Content-Type": []string{"application/json"}},
-			fdv1FallbackBody(t, c, "flag-key", 1, fdv1Value)))
+			fdv1FallbackBody(t, c, fdv1Value)))
 	fdv1Endpoint := requireContext(t).harness.NewMockEndpoint(fdv1Handler, t.DebugLogger(),
 		harness.MockEndpointDescription("FDv1 polling service"))
 	t.Defer(fdv1Endpoint.Close)
@@ -907,7 +865,7 @@ func (c CommonStreamingTests) DirectedFallbackIsTerminal(t *ldtest.T) {
 	fdv1Value := ldvalue.String("value-from-fdv1")
 	fdv1Handler, _ := httphelpers.RecordingHandler(
 		httphelpers.HandlerWithResponse(200, http.Header{"Content-Type": []string{"application/json"}},
-			fdv1FallbackBody(t, c, "flag-key", 1, fdv1Value)))
+			fdv1FallbackBody(t, c, fdv1Value)))
 	fdv1Endpoint := requireContext(t).harness.NewMockEndpoint(fdv1Handler, t.DebugLogger(),
 		harness.MockEndpointDescription("FDv1 polling service"))
 	t.Defer(fdv1Endpoint.Close)
@@ -1291,6 +1249,46 @@ func (c CommonStreamingTests) DisconnectsOnGoodbye(t *ldtest.T) {
 		time.Millisecond*20,
 		"flag value was updated, but it should not have been",
 	)
+}
+
+// hangingHandler returns a handler that never responds. The request ends when the SDK closes the
+// connection or the endpoint is closed.
+func hangingHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	})
+}
+
+// silentStreamHandler returns a handler that opens a stream and sends no events. The request ends
+// when the SDK closes the connection or the endpoint is closed.
+func silentStreamHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		<-r.Context().Done()
+	})
+}
+
+// keepStreamAlive sends a heartbeat on the stream every 2 minutes until the test ends, so that the
+// SDK's read timeout does not close a stream that has no other events.
+func keepStreamAlive(t *ldtest.T, stream *mockld.StreamingService) {
+	stop := make(chan struct{})
+	t.Defer(func() { close(stop) })
+	go func() {
+		ticker := time.NewTicker(2 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				stream.PushHeartbeat()
+			case <-stop:
+				return
+			}
+		}
+	}()
 }
 
 func makeSequentialStreamHandler(t *ldtest.T, dataSources ...mockld.SDKData) (

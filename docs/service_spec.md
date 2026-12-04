@@ -392,6 +392,14 @@ This means the SDK supports the server-directed FDv1 fallback behavior.
 
 This capability gates the FDv1 fallback subtests. SDKs that have not yet implemented this behavior omit the capability to skip those tests.
 
+### Capability `"retry-conformance-fdv2"`
+
+This means that the SDK's FDv2 data system follows the RETRY specification when it orchestrates synchronizers. When a synchronizer reports an unexpected failure, such as a `401`, the data system parks it for a bounded time and starts the next synchronizer. When the park ends, the data system tries the parked synchronizer again. No HTTP response and no transport-level failure stops the data system for good.
+
+This capability gates the "synchronizer parking" subtests. Some of them use the SDK's production timing, in which a first park lasts 2.5 to 5 minutes. Those subtests are long-running, so they run only when `-enable-long-running-tests` is set.
+
+Subtests of the earlier behavior, in which the SDK stops using a synchronizer for good after an unexpected failure, run only when this capability is absent.
+
 ### Stop test service: `DELETE /`
 
 The test harness sends this request at the end of a test run if you have specified `--stop-service-at-end` on the [command line](./running.md). The test service should simply quit. This is a convenience so CI scripts can simply start the test service in the background and assume it will be stopped for them.
