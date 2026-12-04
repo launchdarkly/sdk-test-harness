@@ -2,6 +2,15 @@
 
 All notable changes to the project will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [2.48.0](https://github.com/launchdarkly/sdk-test-harness/compare/v2.47.0...v2.48.0) (2026-12-03)
+
+
+### Features
+
+* Add contract tests for client-side ping streams ([#707](https://github.com/launchdarkly/sdk-test-harness/issues/707)) ([08d966a](https://github.com/launchdarkly/sdk-test-harness/commit/08d966a025d8a10095ba9de2ccbe73f9e02b50f3))
+* Test date-time values with up to 9 fractional digits in before and after clauses ([#719](https://github.com/launchdarkly/sdk-test-harness/issues/719)) ([2318a34](https://github.com/launchdarkly/sdk-test-harness/commit/2318a3482ac184454d3595c6bbe8d1ab8e7cf34f))
+* Test that FDv1 polling discards a stale ETag ([#703](https://github.com/launchdarkly/sdk-test-harness/issues/703)) ([8e4be14](https://github.com/launchdarkly/sdk-test-harness/commit/8e4be14ddd9afe9011241182a94c63cb694adff0))
+
 ## [2.47.0](https://github.com/launchdarkly/sdk-test-harness/compare/v2.46.0...v2.47.0) (2026-11-25)
 
 
