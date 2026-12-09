@@ -12,6 +12,7 @@ func doPHPEvalTests(t *ldtest.T) {
 	// "SDK kind" configured for test suite is PHP.
 	t.Run("parameterized", runParameterizedServerSideEvalTests)
 	t.Run("bucketing", runServerSideEvalBucketingTests)
+	t.Run("numeric equality", runServerSideEvalNumericEqualityTests)
 	t.Run("all flags state", runServerSideEvalAllFlagsTests)
 
 	t.Run("client not ready", runParameterizedServerSideClientNotReadyEvalTests)
