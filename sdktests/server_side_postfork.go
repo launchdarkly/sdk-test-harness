@@ -1,16 +1,18 @@
 package sdktests
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/launchdarkly/sdk-test-harness/v3/framework/harness"
-	h "github.com/launchdarkly/sdk-test-harness/v3/framework/helpers"
+	"github.com/launchdarkly/sdk-test-harness/v3/framework/helpers"
 	"github.com/launchdarkly/sdk-test-harness/v3/framework/ldtest"
 	o "github.com/launchdarkly/sdk-test-harness/v3/framework/opt"
 	"github.com/launchdarkly/sdk-test-harness/v3/mockld"
 	"github.com/launchdarkly/sdk-test-harness/v3/servicedef"
 
 	"github.com/launchdarkly/go-sdk-common/v3/ldcontext"
+	"github.com/launchdarkly/go-sdk-common/v3/ldtime"
 	"github.com/launchdarkly/go-sdk-common/v3/ldvalue"
 	"github.com/launchdarkly/go-server-sdk-evaluation/v3/ldbuilders"
 	"github.com/launchdarkly/go-test-helpers/v2/httphelpers"
@@ -18,104 +20,250 @@ import (
 	m "github.com/launchdarkly/go-test-helpers/v2/matchers"
 )
 
+const (
+	postforkFlagKey     = "flag-key"
+	postforkParentState = "parent-state"
+	postforkChildState  = "child-state"
+	postforkFallback    = "default value"
+	postforkInitial     = "initial value"
+	postforkChanged     = "changed value"
+)
+
 // doServerSidePostforkTests verifies what an SDK does when it re-initializes in a child process
 // after a fork. For the postfork command, the test service forks a child process and runs the
 // operation there. The client in the parent process keeps running.
+//
+// Each test forks at a different point in the start-up of the parent client. The child must keep
+// the inherited data only when the parent had a selector for it.
 func doServerSidePostforkTests(t *ldtest.T) {
 	t.RequireCapability(servicedef.CapabilityPostfork)
 
-	t.Run("FDv2 keeps the inherited data and resumes from its selector", doServerSidePostforkFDv2ReuseTest)
+	t.Run("fork before the initializer gives data", doServerSidePostforkBeforeInitTest)
+	t.Run("fork after the initializer and before the synchronizer gives data", doServerSidePostforkAfterInitTest)
+	t.Run("fork during a synchronizer transfer", doServerSidePostforkDuringSyncTest)
+	t.Run("fork after the synchronizer gives data", doServerSidePostforkAfterSyncTest)
 }
 
-// doServerSidePostforkFDv2ReuseTest checks that postfork keeps the flag data and the selector
-// that the client had before the command. The parent stream changes the data and the selector
-// after the initializer, so the test can tell the latest selector from the initializer selector.
-// The client must evaluate with the latest data at once, must not run its initializers again,
-// and must send the latest selector state as the basis of its next stream request. It must then
-// apply the changes that the resumed stream sends.
-func doServerSidePostforkFDv2ReuseTest(t *ldtest.T) {
-	const (
-		flagKey            = "flag-key"
-		parentState        = "parent-state"
-		updatedParentState = "parent-state-2"
-		childState         = "child-state"
-	)
-	initialValue := ldvalue.String("initial value")
+// doServerSidePostforkBeforeInitTest forks while the first initializer request has no response.
+// The parent has no data, so the child must start fresh and run its initializers again.
+func doServerSidePostforkBeforeInitTest(t *ldtest.T) {
+	// The first request is the parent's. It gets no response until the test ends.
+	holdRequest := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	})
+	initEndpoint := newPostforkInitializerEndpoint(t, holdRequest)
+
+	childStream := newPostforkStream(t, true)
+	streamEndpoint := newPostforkStreamEndpoint(t, childStream)
+
+	client := newPostforkClient(t, initEndpoint, streamEndpoint,
+		helpers.ConfigOptionFunc[servicedef.SDKConfigParams](func(c *servicedef.SDKConfigParams) error {
+			c.StartWaitTimeMS = o.Some(ldtime.UnixMillisecondTime(1))
+			c.InitCanFail = true
+			return nil
+		}))
+
+	initEndpoint.RequireConnection(t, time.Second*5)
+	m.In(t).For("value before postfork").
+		Assert(postforkEvaluate(t, client), m.JSONEqual(ldvalue.String(postforkFallback)))
+
+	client.Postfork(t)
+
+	initEndpoint.RequireConnection(t, time.Second*5)
+	childRequest := streamEndpoint.RequireConnection(t, time.Second*5)
+	m.In(t).For("basis after postfork").
+		Assert(childRequest.URL.Query().Get("basis"), m.Equal(postforkParentState))
+	requirePostforkValue(t, client, ldvalue.String(postforkInitial), "the child did not apply the initializer data")
+}
+
+// doServerSidePostforkAfterInitTest forks after the initializer gives data and before the stream
+// sends anything. A web server that forks right after the client starts does this. The child must
+// keep the initializer data and resume from the initializer selector.
+func doServerSidePostforkAfterInitTest(t *ldtest.T) {
+	initEndpoint := newPostforkInitializerEndpoint(t)
+
+	parentStream := newPostforkStream(t, false)
+	childStream := newPostforkStream(t, false)
+	streamEndpoint := newPostforkStreamEndpoint(t, parentStream, childStream)
+
+	client := newPostforkClient(t, initEndpoint, streamEndpoint)
+
+	initEndpoint.RequireConnection(t, time.Second*5)
+	streamEndpoint.RequireConnection(t, time.Second*5)
+	m.In(t).Require(postforkEvaluate(t, client), m.JSONEqual(ldvalue.String(postforkInitial)))
+
+	client.Postfork(t)
+
+	requirePostforkResume(t, client, initEndpoint, streamEndpoint, childStream,
+		ldvalue.String(postforkInitial), postforkParentState)
+}
+
+// doServerSidePostforkDuringSyncTest forks while the parent stream is in the middle of a transfer.
+// The parent must not apply a transfer before the payload-transferred event. So the child must keep
+// the data and the selector from before the transfer, and must not apply the partial change.
+func doServerSidePostforkDuringSyncTest(t *ldtest.T) {
+	initEndpoint := newPostforkInitializerEndpoint(t)
+
+	parentStream := newPostforkStream(t, false)
+	childStream := newPostforkStream(t, false)
+	streamEndpoint := newPostforkStreamEndpoint(t, parentStream, childStream)
+
+	client := newPostforkClient(t, initEndpoint, streamEndpoint)
+
+	initEndpoint.RequireConnection(t, time.Second*5)
+	streamEndpoint.RequireConnection(t, time.Second*5)
+	m.In(t).Require(postforkEvaluate(t, client), m.JSONEqual(ldvalue.String(postforkInitial)))
+
+	parentStream.PushServerIntent("xfer-changes", "stale")
+	parentStream.PushUpdate("flag", postforkFlagKey, 2, makePostforkFlag(2, ldvalue.String("partial value")))
+
+	// The SDK gives no signal when it reads an event that it holds for a transfer. This wait lets
+	// the parent read the events before the fork.
+	time.Sleep(time.Millisecond * 200)
+	m.In(t).For("value before postfork").
+		Assert(postforkEvaluate(t, client), m.JSONEqual(ldvalue.String(postforkInitial)))
+
+	client.Postfork(t)
+
+	requirePostforkResume(t, client, initEndpoint, streamEndpoint, childStream,
+		ldvalue.String(postforkInitial), postforkParentState)
+}
+
+// doServerSidePostforkAfterSyncTest forks after the stream changes the data and the selector. The
+// test can then tell the latest selector from the initializer selector. The child must keep the
+// latest data and resume from the latest selector.
+func doServerSidePostforkAfterSyncTest(t *ldtest.T) {
+	const updatedParentState = "parent-state-2"
 	inheritedValue := ldvalue.String("inherited value")
-	changedValue := ldvalue.String("changed value")
-	fallbackValue := ldvalue.String("default value")
-	context := ldcontext.New("user-key")
 
-	makeFlag := func(version int, value ldvalue.Value) []byte {
-		return jsonhelpers.ToJSON(ldbuilders.NewFlagBuilder(flagKey).Version(version).
-			On(false).OffVariation(0).Variations(value, ldvalue.String("other")).Build())
-	}
+	initEndpoint := newPostforkInitializerEndpoint(t)
 
-	// The polling initializer gives the client a full payload with a selector.
-	initialData := mockld.FDv2SDKDataFromServerSDKData(
-		mockld.NewServerSDKDataBuilder().RawFlag(flagKey, makeFlag(1, initialValue)).Build(),
-		"xfer-full", "payload-missing", parentState,
-	)
-	initDataSystem := NewSDKDataSystemCustom(t, initialData, DataSystemOptionPollingInitializer(initialData))
-	initDataSystem.CreateEndpoints()
-	initEndpoint := initDataSystem.Initializers[0].Endpoint()
+	parentStream := newPostforkStream(t, true)
+	childStream := newPostforkStream(t, false)
+	streamEndpoint := newPostforkStreamEndpoint(t, parentStream, childStream)
 
-	// The first stream connection tells the client that its data is up to date. Then the test pushes
-	// a change to it, which gives the client a new selector. The second stream
-	// connection, which the client makes after postfork, sends nothing until the test pushes a change.
-	upToDate := mockld.FDv2SDKDataFromServerSDKData(
-		mockld.NewServerSDKDataBuilder().Build(), "none", "up-to-date", parentState)
-	parentStream := mockld.NewStreamingService(upToDate, mockld.ServerSideSDK, t.DebugLogger())
-	childStream := mockld.NewStreamingService(upToDate, mockld.ServerSideSDK, t.DebugLogger())
-	childStream.OmitInitialData()
-	streamEndpoint := requireContext(t).harness.NewMockEndpoint(
-		httphelpers.SequentialHandler(parentStream, childStream), t.DebugLogger(),
-		harness.MockEndpointDescription("streaming service"))
-	t.Defer(streamEndpoint.Close)
-
-	client := NewSDKClient(t, initDataSystem, WithStreamingSynchronizer(servicedef.SDKConfigStreamingParams{
-		BaseURI:             streamEndpoint.BaseURL(),
-		InitialRetryDelayMS: o.Some(reconnectStateTestDelay),
-	}))
+	client := newPostforkClient(t, initEndpoint, streamEndpoint)
 
 	initEndpoint.RequireConnection(t, time.Second*5)
 	parentRequest := streamEndpoint.RequireConnection(t, time.Second*5)
 	m.In(t).For("basis before postfork").
-		Assert(parentRequest.URL.Query().Get("basis"), m.Equal(parentState))
-	m.In(t).Require(basicEvaluateFlag(t, client, flagKey, context, fallbackValue), m.JSONEqual(initialValue))
+		Assert(parentRequest.URL.Query().Get("basis"), m.Equal(postforkParentState))
+	m.In(t).Require(postforkEvaluate(t, client), m.JSONEqual(ldvalue.String(postforkInitial)))
 
 	parentStream.PushServerIntent("xfer-changes", "stale")
-	parentStream.PushUpdate("flag", flagKey, 2, makeFlag(2, inheritedValue))
+	parentStream.PushUpdate("flag", postforkFlagKey, 2, makePostforkFlag(2, inheritedValue))
 	parentStream.PushPayloadTransferred(updatedParentState, 2)
-
-	h.RequireEventually(t, func() bool {
-		value := basicEvaluateFlag(t, client, flagKey, context, fallbackValue)
-		pass, _ := m.JSONEqual(inheritedValue).Test(value)
-		return pass
-	}, time.Second*5, time.Millisecond*20, "the client did not apply the change from the parent stream")
+	requirePostforkValue(t, client, inheritedValue, "the client did not apply the change from the parent stream")
 
 	client.Postfork(t)
 
-	// The second stream has sent nothing, so the value can only come from the inherited data.
+	requirePostforkResume(t, client, initEndpoint, streamEndpoint, childStream,
+		inheritedValue, updatedParentState)
+}
+
+// requirePostforkResume checks a child that keeps the inherited data. The client must evaluate
+// with the inherited data at once, must not run its initializers again, and must send the
+// inherited selector as the basis of its next stream request. It must then apply the changes
+// that the resumed stream sends.
+func requirePostforkResume(
+	t *ldtest.T,
+	client *SDKClient,
+	initEndpoint, streamEndpoint *harness.MockEndpoint,
+	childStream *mockld.StreamingService,
+	inheritedValue ldvalue.Value,
+	inheritedState string,
+) {
+	// The child stream has sent nothing, so the value can only come from the inherited data.
 	m.In(t).For("value right after postfork").
-		Assert(basicEvaluateFlag(t, client, flagKey, context, fallbackValue), m.JSONEqual(inheritedValue))
+		Assert(postforkEvaluate(t, client), m.JSONEqual(inheritedValue))
 
 	childRequest := streamEndpoint.RequireConnection(t, time.Second*5)
 	m.In(t).For("basis after postfork").
-		Assert(childRequest.URL.Query().Get("basis"), m.Equal(updatedParentState))
+		Assert(childRequest.URL.Query().Get("basis"), m.Equal(inheritedState))
 
 	initEndpoint.RequireNoMoreConnections(t, time.Millisecond*500)
 
 	m.In(t).For("value before the resumed stream sends a change").
-		Assert(basicEvaluateFlag(t, client, flagKey, context, fallbackValue), m.JSONEqual(inheritedValue))
+		Assert(postforkEvaluate(t, client), m.JSONEqual(inheritedValue))
 
 	childStream.PushServerIntent("xfer-changes", "stale")
-	childStream.PushUpdate("flag", flagKey, 3, makeFlag(3, changedValue))
-	childStream.PushPayloadTransferred(childState, 3)
+	childStream.PushUpdate("flag", postforkFlagKey, 3, makePostforkFlag(3, ldvalue.String(postforkChanged)))
+	childStream.PushPayloadTransferred(postforkChildState, 3)
+	requirePostforkValue(t, client, ldvalue.String(postforkChanged),
+		"the client did not apply the change from the resumed stream")
+}
 
-	h.RequireEventually(t, func() bool {
-		value := basicEvaluateFlag(t, client, flagKey, context, fallbackValue)
-		pass, _ := m.JSONEqual(changedValue).Test(value)
+func makePostforkFlag(version int, value ldvalue.Value) []byte {
+	return jsonhelpers.ToJSON(ldbuilders.NewFlagBuilder(postforkFlagKey).Version(version).
+		On(false).OffVariation(0).Variations(value, ldvalue.String("other")).Build())
+}
+
+// newPostforkInitializerEndpoint makes a polling initializer endpoint. It gives a full payload
+// with the parent selector. The handlers in firstHandlers answer the first requests instead.
+func newPostforkInitializerEndpoint(t *ldtest.T, firstHandlers ...http.Handler) *harness.MockEndpoint {
+	initialData := mockld.FDv2SDKDataFromServerSDKData(
+		mockld.NewServerSDKDataBuilder().
+			RawFlag(postforkFlagKey, makePostforkFlag(1, ldvalue.String(postforkInitial))).Build(),
+		"xfer-full", "payload-missing", postforkParentState,
+	)
+	polling := mockld.NewPollingService(initialData, mockld.ServerSideSDK, t.DebugLogger())
+	var handler http.Handler = polling
+	if len(firstHandlers) > 0 {
+		handler = httphelpers.SequentialHandler(firstHandlers[0], append(firstHandlers[1:], polling)...)
+	}
+	endpoint := requireContext(t).harness.NewMockEndpoint(handler, t.DebugLogger(),
+		harness.MockEndpointDescription("polling initializer"))
+	t.Defer(endpoint.Close)
+	return endpoint
+}
+
+// newPostforkStream makes a streaming service. If upToDate is true, a new connection first tells
+// the client that its data is up to date. Otherwise the connection sends nothing until the test
+// pushes an event.
+func newPostforkStream(t *ldtest.T, upToDate bool) *mockld.StreamingService {
+	data := mockld.FDv2SDKDataFromServerSDKData(
+		mockld.NewServerSDKDataBuilder().Build(), "none", "up-to-date", postforkParentState)
+	stream := mockld.NewStreamingService(data, mockld.ServerSideSDK, t.DebugLogger())
+	if !upToDate {
+		stream.OmitInitialData()
+	}
+	return stream
+}
+
+// newPostforkStreamEndpoint makes a stream endpoint that gives each connection the next stream.
+func newPostforkStreamEndpoint(t *ldtest.T, first *mockld.StreamingService,
+	rest ...*mockld.StreamingService) *harness.MockEndpoint {
+	others := make([]http.Handler, 0, len(rest))
+	for _, s := range rest {
+		others = append(others, s)
+	}
+	endpoint := requireContext(t).harness.NewMockEndpoint(
+		httphelpers.SequentialHandler(first, others...), t.DebugLogger(),
+		harness.MockEndpointDescription("streaming service"))
+	t.Defer(endpoint.Close)
+	return endpoint
+}
+
+func newPostforkClient(t *ldtest.T, initEndpoint, streamEndpoint *harness.MockEndpoint,
+	configurers ...SDKConfigurer) *SDKClient {
+	return NewSDKClient(t, append([]SDKConfigurer{
+		WithDataInitializer(servicedef.DataInitializer{Polling: o.Some(servicedef.SDKConfigPollingParams{
+			BaseURI: initEndpoint.BaseURL(),
+		})}),
+		WithStreamingSynchronizer(servicedef.SDKConfigStreamingParams{
+			BaseURI:             streamEndpoint.BaseURL(),
+			InitialRetryDelayMS: o.Some(reconnectStateTestDelay),
+		}),
+	}, configurers...)...)
+}
+
+func postforkEvaluate(t *ldtest.T, client *SDKClient) ldvalue.Value {
+	return basicEvaluateFlag(t, client, postforkFlagKey, ldcontext.New("user-key"), ldvalue.String(postforkFallback))
+}
+
+func requirePostforkValue(t *ldtest.T, client *SDKClient, value ldvalue.Value, message string) {
+	helpers.RequireEventually(t, func() bool {
+		pass, _ := m.JSONEqual(value).Test(postforkEvaluate(t, client))
 		return pass
-	}, time.Second*5, time.Millisecond*20, "the client did not apply the change from the resumed stream")
+	}, time.Second*5, time.Millisecond*20, message)
 }
