@@ -1,0 +1,127 @@
+---
+name: rollout or segment rule on a context kind that the context does not have
+
+# If the context does not have the context kind of a rollout, the SDK uses bucket value 0 to select
+# the variation, in the same way as for a missing attribute. A variation with weight 0 is never
+# selected, so the first variation with a non-zero weight is the result. The context is not in an
+# experiment, so the reason has no "inExperiment" property.
+#
+# A segment rule with weight 0 never matches, so it does not match a context that does not have its
+# rollout context kind.
+
+constants:
+  FULL_WEIGHT_FALLTHROUGH:
+    value: "full-weight"
+    variationIndex: 1
+    reason: { kind: "FALLTHROUGH" }
+  FULL_WEIGHT_RULE:
+    value: "full-weight"
+    variationIndex: 1
+    reason: { kind: "RULE_MATCH", ruleIndex: 0, ruleId: "rollout-rule" }
+  SEGMENT_NOT_MATCHED:
+    value: "segment-not-matched"
+    variationIndex: 0
+    reason: { kind: "FALLTHROUGH" }
+
+parameters:
+  - CONTEXT_NAME: single-kind context
+    CONTEXT: { kind: "user", key: "user-key" }
+  - CONTEXT_NAME: multi-kind context
+    CONTEXT: { kind: "multi", user: { key: "user-key" }, other: { key: "other-key" } }
+
+sdkData:
+  flags:
+    zero-weight-first-rollout:
+      on: true
+      variations: [ "zero-weight", "full-weight" ]
+      fallthrough:
+        rollout:
+          contextKind: org
+          variations:
+            - { variation: 0, weight: 0 }
+            - { variation: 1, weight: 100000 }
+
+    zero-weight-first-experiment:
+      on: true
+      variations: [ "zero-weight", "full-weight" ]
+      fallthrough:
+        rollout:
+          kind: experiment
+          seed: 61
+          contextKind: org
+          variations:
+            - { variation: 0, weight: 0 }
+            - { variation: 1, weight: 100000 }
+
+    two-zero-weights-first-rollout:
+      on: true
+      variations: [ "zero-weight-a", "full-weight", "zero-weight-b" ]
+      fallthrough:
+        rollout:
+          contextKind: org
+          variations:
+            - { variation: 0, weight: 0 }
+            - { variation: 2, weight: 0 }
+            - { variation: 1, weight: 100000 }
+
+    zero-weight-first-rule-rollout:
+      on: true
+      variations: [ "zero-weight", "full-weight" ]
+      fallthrough: { variation: 0 }
+      rules:
+        - id: rollout-rule
+          clauses:
+            - { attribute: key, op: in, values: [ "" ], negate: true }
+          rollout:
+            contextKind: org
+            variations:
+              - { variation: 0, weight: 0 }
+              - { variation: 1, weight: 100000 }
+
+    zero-weight-segment-flag:
+      on: true
+      variations: [ "segment-not-matched", "segment-matched" ]
+      fallthrough: { variation: 0 }
+      rules:
+        - id: segment-rule
+          variation: 1
+          clauses:
+            - { attribute: "", op: segmentMatch, values: [ "zero-weight-segment" ] }
+
+  segments:
+    zero-weight-segment:
+      rules:
+        - clauses: []
+          weight: 0
+          rolloutContextKind: org
+
+evaluations:
+  - name: <CONTEXT_NAME>, fallthrough rollout with zero-weight first variation
+    flagKey: zero-weight-first-rollout
+    context: <CONTEXT>
+    default: "default"
+    expect: <FULL_WEIGHT_FALLTHROUGH>
+
+  - name: <CONTEXT_NAME>, fallthrough experiment with zero-weight first variation
+    flagKey: zero-weight-first-experiment
+    context: <CONTEXT>
+    default: "default"
+    expect: <FULL_WEIGHT_FALLTHROUGH>
+
+  - name: <CONTEXT_NAME>, fallthrough rollout with two zero-weight variations first
+    flagKey: two-zero-weights-first-rollout
+    context: <CONTEXT>
+    default: "default"
+    expect: <FULL_WEIGHT_FALLTHROUGH>
+
+  - name: <CONTEXT_NAME>, rule rollout with zero-weight first variation
+    flagKey: zero-weight-first-rule-rollout
+    context: <CONTEXT>
+    default: "default"
+    expect: <FULL_WEIGHT_RULE>
+
+  - name: <CONTEXT_NAME>, segment rule with weight 0
+    flagKey: zero-weight-segment-flag
+    context: <CONTEXT>
+    default: "default"
+    expect: <SEGMENT_NOT_MATCHED>
