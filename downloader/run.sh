@@ -11,9 +11,10 @@ set -e
 # pass it in environment variable GITHUB_TOKEN; it is used both to list releases and to download
 # the release asset, which raises the applicable rate limit.
 #
-# This script can be used in either Linux or MacOS; it will download whichever binary is
-# appropriate for the current OS and architecture. It cannot be used in Windows. It requires
-# /bin/sh and the commands, "grep", "sed", "curl", and "tar".
+# This script can be used in Linux, MacOS, or Windows (MSYS, MINGW, CYGWIN); it will download
+# whichever binary is appropriate for the current OS and architecture. It requires /bin/sh and the
+# commands, "grep", "sed", "curl", and "tar". On Windows it extracts the release's zip archive with
+# "unzip" if present, otherwise with the tar.exe that ships with Windows, otherwise with PowerShell.
 
 case "$(uname -s)" in
   Linux*)     OS_TYPE=Linux;;
@@ -72,6 +73,25 @@ resolve_version() {
     | head -n 1
 }
 
+# Git for Windows stopped shipping unzip in 2.56.1.windows.2, which removed it from the GitHub
+# Windows runner images. The tar in Git Bash is GNU tar, which cannot read zip files, but Windows
+# itself ships bsdtar as System32\tar.exe (Windows 10 1803 and Server 2019 onward), which can.
+extract_zip() {
+  if command -v unzip >/dev/null 2>&1; then
+    unzip "$1" -d "$2"
+    return
+  fi
+  WIN_ARCHIVE=$(cygpath -w "$1")
+  WIN_DEST=$(cygpath -w "$2")
+  WIN_TAR="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
+  if [ -x "${WIN_TAR}" ]; then
+    "${WIN_TAR}" -xf "${WIN_ARCHIVE}" -C "${WIN_DEST}"
+  else
+    powershell.exe -NoProfile -NonInteractive -Command \
+      "Expand-Archive -Force -LiteralPath '${WIN_ARCHIVE}' -DestinationPath '${WIN_DEST}'"
+  fi
+}
+
 # The unauthenticated github.com download URL drops the Authorization header when it redirects to
 # the asset host, so an authenticated download has to go through the releases API instead.
 resolve_asset_url() {
@@ -115,7 +135,7 @@ if [ ! -x "${EXECUTABLE}" ]; then
     -o "${TEMP_DIR}/archive.${EXTENSION}" "${DOWNLOAD_URL}" \
     || { echo "Download failed" >&2; exit 1; }
   if [ "${EXTENSION}" = "zip" ]; then
-    unzip "${TEMP_DIR}/archive.${EXTENSION}" -d "${TEMP_DIR}"
+    extract_zip "${TEMP_DIR}/archive.${EXTENSION}" "${TEMP_DIR}"
   else
     tar -xf "${TEMP_DIR}/archive.${EXTENSION}" -C "${TEMP_DIR}"
   fi
