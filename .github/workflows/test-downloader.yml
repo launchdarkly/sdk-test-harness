@@ -1,0 +1,79 @@
+name: Test Downloader Script
+
+on:
+  push:
+    branches: [ 'v3' ]
+    paths:
+      - 'downloader/**'
+      - '.github/workflows/test-downloader.yml'
+  pull_request:
+    branches: [ 'v3', 'feat/**' ]
+    paths:
+      - 'downloader/**'
+      - '.github/workflows/test-downloader.yml'
+  # Runner image updates can break the downloader without any change here, as when Git for Windows
+  # dropped unzip, so run it weekly as well.
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+jobs:
+  test-download:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: Linux x64
+          - os: ubuntu-24.04-arm
+            name: Linux arm64
+          - os: macos-latest
+            name: macOS
+          - os: windows-latest
+            name: Windows
+          - os: windows-2022
+            name: Windows Server 2022
+
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test download with partial version
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: v3
+          PARAMS: --help
+        run: sh downloader/run.sh
+
+      - name: Test download with full version
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: v3.2.0-alpha.21
+          PARAMS: --help
+        run: sh downloader/run.sh
+
+      - name: Test download when piped into the shell, as SDK CI runs it
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: v3
+          PARAMS: --help
+        # Clear the binary cached by the steps above so this run downloads and extracts again.
+        run: rm -rf /tmp/sdk-test-harness_* && cat downloader/run.sh | bash
+
+      - name: Test download from a shell started by PowerShell 7
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: v3
+          PARAMS: --help
+        # Clear the cached binary again, and start bash from pwsh so it inherits pwsh's PSModulePath.
+        run: bash -c 'rm -rf /tmp/sdk-test-harness_* && sh downloader/run.sh'

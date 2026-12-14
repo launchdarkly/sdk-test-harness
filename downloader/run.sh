@@ -11,9 +11,9 @@ set -e
 # pass it in environment variable GITHUB_TOKEN; it is used both to list releases and to download
 # the release asset, which raises the applicable rate limit.
 #
-# This script can be used in either Linux or MacOS; it will download whichever binary is
-# appropriate for the current OS and architecture. It cannot be used in Windows. It requires
-# /bin/sh and the commands, "grep", "sed", "curl", and "tar".
+# This script can be used in Linux, MacOS, or Windows (MSYS, MINGW, CYGWIN); it will download
+# whichever binary is appropriate for the current OS and architecture. It requires /bin/sh and the
+# commands, "grep", "sed", "curl", and "tar"; on Windows, "tar" is replaced by "powershell.exe".
 
 case "$(uname -s)" in
   Linux*)     OS_TYPE=Linux;;
@@ -115,7 +115,14 @@ if [ ! -x "${EXECUTABLE}" ]; then
     -o "${TEMP_DIR}/archive.${EXTENSION}" "${DOWNLOAD_URL}" \
     || { echo "Download failed" >&2; exit 1; }
   if [ "${EXTENSION}" = "zip" ]; then
-    unzip "${TEMP_DIR}/archive.${EXTENSION}" -d "${TEMP_DIR}"
+    # Git for Windows no longer ships unzip, but every supported Windows has PowerShell's
+    # Expand-Archive. Running it from the download directory keeps the paths relative, so no MSYS
+    # path has to be converted to a Windows one. Its stdin is closed because CI pipes this script
+    # into the shell, and PowerShell would otherwise read the rest of the script from that pipe.
+    # PSModulePath is dropped because a shell started from PowerShell 7 inherits PowerShell 7's
+    # module path, and Windows PowerShell would then load modules it cannot run.
+    (cd "${TEMP_DIR}" && env -u PSModulePath powershell.exe -NoProfile -NonInteractive -Command \
+      "Expand-Archive -Force -Path archive.zip -DestinationPath ." </dev/null)
   else
     tar -xf "${TEMP_DIR}/archive.${EXTENSION}" -C "${TEMP_DIR}"
   fi
