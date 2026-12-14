@@ -13,8 +13,7 @@ set -e
 #
 # This script can be used in Linux, MacOS, or Windows (MSYS, MINGW, CYGWIN); it will download
 # whichever binary is appropriate for the current OS and architecture. It requires /bin/sh and the
-# commands, "grep", "sed", "curl", and "tar". On Windows it extracts the release's zip archive with
-# "unzip" if present, otherwise with the tar.exe that ships with Windows, otherwise with PowerShell.
+# commands, "grep", "sed", "curl", and "tar"; on Windows, "tar" is replaced by "powershell.exe".
 
 case "$(uname -s)" in
   Linux*)     OS_TYPE=Linux;;
@@ -73,26 +72,6 @@ resolve_version() {
     | head -n 1
 }
 
-# Git for Windows stopped shipping unzip in 2.56.1.windows.2, which removed it from the GitHub
-# Windows runner images. The tar in Git Bash is GNU tar, which cannot read zip files, but Windows
-# itself ships bsdtar as System32\tar.exe (Windows 10 1803 and Server 2019 onward), which can.
-extract_zip() {
-  # Extracts the archive named $2 inside directory $1 into that directory.
-  if command -v unzip >/dev/null 2>&1; then
-    unzip "$1/$2" -d "$1"
-    return
-  fi
-  # tar.exe is given only a relative name, from inside the directory, because it mishandles
-  # non-ASCII command-line paths and /tmp maps into the user's profile, whose name can be one.
-  WIN_TAR="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
-  if [ -x "${WIN_TAR}" ] && (cd "$1" && "${WIN_TAR}" -xf "$2"); then
-    return
-  fi
-  WIN_DIR=$(cygpath -w "$1")
-  powershell.exe -NoProfile -NonInteractive -Command \
-    "Expand-Archive -Force -LiteralPath '${WIN_DIR}\\$2' -DestinationPath '${WIN_DIR}'"
-}
-
 # The unauthenticated github.com download URL drops the Authorization header when it redirects to
 # the asset host, so an authenticated download has to go through the releases API instead.
 resolve_asset_url() {
@@ -136,7 +115,11 @@ if [ ! -x "${EXECUTABLE}" ]; then
     -o "${TEMP_DIR}/archive.${EXTENSION}" "${DOWNLOAD_URL}" \
     || { echo "Download failed" >&2; exit 1; }
   if [ "${EXTENSION}" = "zip" ]; then
-    extract_zip "${TEMP_DIR}" "archive.${EXTENSION}"
+    # Git for Windows no longer ships unzip, but every supported Windows has PowerShell's
+    # Expand-Archive. Running it from the download directory keeps the paths relative, so no MSYS
+    # path has to be converted to a Windows one.
+    (cd "${TEMP_DIR}" && powershell.exe -NoProfile -NonInteractive -Command \
+      "Expand-Archive -Force -Path archive.zip -DestinationPath .")
   else
     tar -xf "${TEMP_DIR}/archive.${EXTENSION}" -C "${TEMP_DIR}"
   fi
