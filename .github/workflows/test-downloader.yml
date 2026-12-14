@@ -2,12 +2,12 @@ name: Test Downloader Script
 
 on:
   push:
-    branches: [ 'v2' ]
+    branches: [ 'v3' ]
     paths:
       - 'downloader/**'
       - '.github/workflows/test-downloader.yml'
   pull_request:
-    branches: [ 'v2', 'feat/**' ]
+    branches: [ 'v3', 'feat/**' ]
     paths:
       - 'downloader/**'
       - '.github/workflows/test-downloader.yml'
@@ -46,7 +46,7 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: v2
+          VERSION: v3
           PARAMS: --help
         run: sh downloader/run.sh
 
@@ -54,6 +54,6 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: v2.48.0
+          VERSION: v3.2.0-alpha.21
           PARAMS: --help
         run: sh downloader/run.sh
