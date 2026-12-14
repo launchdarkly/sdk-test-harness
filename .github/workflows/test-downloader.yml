@@ -36,6 +36,7 @@ jobs:
 
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     permissions:
       contents: read
 
@@ -57,3 +58,12 @@ jobs:
           VERSION: v3.2.0-alpha.21
           PARAMS: --help
         run: sh downloader/run.sh
+
+      - name: Test download when piped into the shell, as SDK CI runs it
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: v3
+          PARAMS: --help
+        # Clear the binary cached by the steps above so this run downloads and extracts again.
+        run: rm -rf /tmp/sdk-test-harness_* && cat downloader/run.sh | bash
