@@ -1,0 +1,95 @@
+---
+name: operators - date - valid calendar edges
+
+constants:
+  IS_MATCH:
+    value: true
+    variationIndex: 0
+    reason: { kind: "RULE_MATCH", ruleIndex: 0, ruleId: "ruleid" }
+  IS_NOT_MATCH:
+    value: false
+    variationIndex: 1
+    reason: { kind: "FALLTHROUGH" }
+  base_flag: &base_flag
+    on: true
+    fallthrough: { variation: 1 }
+    variations: [ true, false ]
+  base_rule: &base_rule
+    id: ruleid
+    variation: 0
+
+parameters:
+  # Each VALID_VALUE is the last day of its month. These are controls for the impossible
+  # calendar date tests: an SDK that rejects impossible dates must still accept these.
+  # PREV_VALUE is one day before VALID_VALUE, and NEXT_VALUE is one day after it.
+  - VALID_VALUE: "2020-02-29T00:00:00Z"  # 2020 is a leap year
+    PREV_VALUE: "2020-02-28T00:00:00Z"
+    NEXT_VALUE: "2020-03-01T00:00:00Z"
+  - VALID_VALUE: "2000-02-29T00:00:00Z"  # divisible by 400, so a leap year
+    PREV_VALUE: "2000-02-28T00:00:00Z"
+    NEXT_VALUE: "2000-03-01T00:00:00Z"
+  - VALID_VALUE: "2020-01-31T00:00:00Z"
+    PREV_VALUE: "2020-01-30T00:00:00Z"
+    NEXT_VALUE: "2020-02-01T00:00:00Z"
+  - VALID_VALUE: "2020-04-30T00:00:00Z"
+    PREV_VALUE: "2020-04-29T00:00:00Z"
+    NEXT_VALUE: "2020-05-01T00:00:00Z"
+  - VALID_VALUE: "2020-12-31T00:00:00Z"
+    PREV_VALUE: "2020-12-30T00:00:00Z"
+    NEXT_VALUE: "2021-01-01T00:00:00Z"
+  - VALID_VALUE: "2020-04-30T00:00:00+01:00"  # non-UTC offset
+    PREV_VALUE: "2020-04-29T00:00:00+01:00"
+    NEXT_VALUE: "2020-05-01T00:00:00+01:00"
+
+sdkData:
+  flags:
+    test-compare-valid-before:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: before, values: [ "<VALID_VALUE>" ] }
+    test-compare-valid-after:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: after, values: [ "<VALID_VALUE>" ] }
+    test-compare-prev-after:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: after, values: [ "<PREV_VALUE>" ] }
+    test-compare-next-before:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: before, values: [ "<NEXT_VALUE>" ] }
+
+evaluations:
+  - name: "<VALID_VALUE> after <PREV_VALUE> passes"
+    flagKey: test-compare-prev-after
+    context: { key: "user-key", custom: { attrname: "<VALID_VALUE>" } }
+    default: false
+    expect: <IS_MATCH>
+
+  - name: "<VALID_VALUE> before <NEXT_VALUE> passes"
+    flagKey: test-compare-next-before
+    context: { key: "user-key", custom: { attrname: "<VALID_VALUE>" } }
+    default: false
+    expect: <IS_MATCH>
+
+  - name: "<PREV_VALUE> before <VALID_VALUE> passes"
+    flagKey: test-compare-valid-before
+    context: { key: "user-key", custom: { attrname: "<PREV_VALUE>" } }
+    default: false
+    expect: <IS_MATCH>
+
+  - name: "<NEXT_VALUE> after <VALID_VALUE> passes"
+    flagKey: test-compare-valid-after
+    context: { key: "user-key", custom: { attrname: "<NEXT_VALUE>" } }
+    default: false
+    expect: <IS_MATCH>
+

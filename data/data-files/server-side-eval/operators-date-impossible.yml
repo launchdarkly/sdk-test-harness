@@ -1,0 +1,98 @@
+---
+name: operators - date - impossible calendar date
+
+constants:
+  IS_MATCH:
+    value: true
+    variationIndex: 0
+    reason: { kind: "RULE_MATCH", ruleIndex: 0, ruleId: "ruleid" }
+  IS_NOT_MATCH:
+    value: false
+    variationIndex: 1
+    reason: { kind: "FALLTHROUGH" }
+  base_flag: &base_flag
+    on: true
+    fallthrough: { variation: 1 }
+    variations: [ true, false ]
+  base_rule: &base_rule
+    id: ruleid
+    variation: 0
+
+parameters:
+  # do permutations of each IMPOSSIBLE_VALUE with each OK_VALUE and each OPERATOR. Each
+  # IMPOSSIBLE_VALUE is well-formed RFC3339 syntax, but its day is past the end of its
+  # month. An SDK must reject it as invalid. It must not roll it forward into the next
+  # month (for instance, it must not treat 2021-02-31 as 2021-03-03). The OK_VALUEs are
+  # far before and far after every IMPOSSIBLE_VALUE, so an SDK that rolls the date
+  # forward gets a match for at least one operator.
+  -
+    - IMPOSSIBLE_VALUE: "2021-02-29T00:00:00Z"  # 2021 is not a leap year
+    - IMPOSSIBLE_VALUE: "2020-02-30T00:00:00Z"
+    - IMPOSSIBLE_VALUE: "2020-02-31T00:00:00Z"
+    - IMPOSSIBLE_VALUE: "2020-04-31T00:00:00Z"
+    - IMPOSSIBLE_VALUE: "2020-06-31T00:00:00Z"
+    - IMPOSSIBLE_VALUE: "2020-09-31T00:00:00Z"
+    - IMPOSSIBLE_VALUE: "2020-11-31T00:00:00Z"
+    - IMPOSSIBLE_VALUE: "1900-02-29T00:00:00Z"  # divisible by 100 but not by 400, so not a leap year
+    - IMPOSSIBLE_VALUE: "2100-02-29T00:00:00Z"  # ditto
+    - IMPOSSIBLE_VALUE: "2020-04-31T00:00:00+01:00"  # non-UTC offset
+    - IMPOSSIBLE_VALUE: "2020-04-31T00:00:00.000-07:00"  # fractional seconds and negative offset
+  -
+    - OK_VALUE: "1800-01-01T00:00:00Z"
+    - OK_VALUE: "2200-01-01T00:00:00.000-07:00"
+    - OK_VALUE: 1512543600000  # 2017-12-06T07:00:00Z as epoch milliseconds
+  -
+    - OPERATOR: before
+    - OPERATOR: after
+
+sdkData:
+  flags:
+    test-compare-impossible-value:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: "<OPERATOR>", values: [ "<IMPOSSIBLE_VALUE>" ] }
+    test-compare-impossible-value-negated:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: "<OPERATOR>", values: [ "<IMPOSSIBLE_VALUE>" ], negate: true }
+    test-compare-ok-value:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: "<OPERATOR>", values: [ "<OK_VALUE>" ] }
+    test-compare-ok-value-negated:
+      <<: *base_flag
+      rules:
+        - <<: *base_rule
+          clauses:
+            - { attribute: attrname, op: "<OPERATOR>", values: [ "<OK_VALUE>" ], negate: true }
+
+evaluations:
+  - name: "<IMPOSSIBLE_VALUE> <OPERATOR> <OK_VALUE> fails"
+    flagKey: test-compare-ok-value
+    context: { key: "user-key", custom: { attrname: "<IMPOSSIBLE_VALUE>" } }
+    default: false
+    expect: <IS_NOT_MATCH>
+
+  - name: "<OK_VALUE> <OPERATOR> <IMPOSSIBLE_VALUE> fails"
+    flagKey: test-compare-impossible-value
+    context: { key: "user-key", custom: { attrname: "<OK_VALUE>" } }
+    default: false
+    expect: <IS_NOT_MATCH>
+
+  - name: "not (<IMPOSSIBLE_VALUE> <OPERATOR> <OK_VALUE>) matches"
+    flagKey: test-compare-ok-value-negated
+    context: { key: "user-key", custom: { attrname: "<IMPOSSIBLE_VALUE>" } }
+    default: false
+    expect: <IS_MATCH>
+
+  - name: "not (<OK_VALUE> <OPERATOR> <IMPOSSIBLE_VALUE>) matches"
+    flagKey: test-compare-impossible-value-negated
+    context: { key: "user-key", custom: { attrname: "<OK_VALUE>" } }
+    default: false
+    expect: <IS_MATCH>
