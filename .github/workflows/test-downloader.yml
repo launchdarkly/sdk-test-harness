@@ -1,0 +1,54 @@
+name: Test Downloader Script
+
+on:
+  push:
+    branches: [ 'v2' ]
+    paths:
+      - 'downloader/**'
+      - '.github/workflows/test-downloader.yml'
+  pull_request:
+    branches: [ 'v2', 'feat/**' ]
+    paths:
+      - 'downloader/**'
+      - '.github/workflows/test-downloader.yml'
+
+jobs:
+  test-download:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: Linux x64
+          - os: ubuntu-24.04-arm
+            name: Linux arm64
+          - os: macos-latest
+            name: macOS
+          - os: windows-latest
+            name: Windows
+          - os: windows-2022
+            name: Windows Server 2022
+
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test download with partial version
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: v2
+          PARAMS: --help
+        run: sh downloader/run.sh
+
+      - name: Test download with full version
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: v2.48.0
+          PARAMS: --help
+        run: sh downloader/run.sh
