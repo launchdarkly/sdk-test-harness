@@ -117,9 +117,10 @@ if [ ! -x "${EXECUTABLE}" ]; then
   if [ "${EXTENSION}" = "zip" ]; then
     # Git for Windows no longer ships unzip, but every supported Windows has PowerShell's
     # Expand-Archive. Running it from the download directory keeps the paths relative, so no MSYS
-    # path has to be converted to a Windows one.
+    # path has to be converted to a Windows one. Its stdin is closed because CI pipes this script
+    # into the shell, and PowerShell would otherwise read the rest of the script from that pipe.
     (cd "${TEMP_DIR}" && powershell.exe -NoProfile -NonInteractive -Command \
-      "Expand-Archive -Force -Path archive.zip -DestinationPath .")
+      "Expand-Archive -Force -Path archive.zip -DestinationPath ." </dev/null)
   else
     tar -xf "${TEMP_DIR}/archive.${EXTENSION}" -C "${TEMP_DIR}"
   fi
