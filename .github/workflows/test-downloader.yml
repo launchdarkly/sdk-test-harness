@@ -11,6 +11,11 @@ on:
     paths:
       - 'downloader/**'
       - '.github/workflows/test-downloader.yml'
+  # Runner image updates can break the downloader without any change here, as when Git for Windows
+  # dropped unzip, so run it weekly as well.
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 jobs:
   test-download:
