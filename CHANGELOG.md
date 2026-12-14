@@ -2,6 +2,18 @@
 
 All notable changes to the project will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [3.2.0-alpha.23](https://github.com/launchdarkly/sdk-test-harness/compare/v3.2.0-alpha.22...v3.2.0-alpha.23) (2026-12-14)
+
+
+### Features
+
+* Test that the in operator matches an integer and a float with the same value ([#724](https://github.com/launchdarkly/sdk-test-harness/issues/724)) ([c51a361](https://github.com/launchdarkly/sdk-test-harness/commit/c51a36129b3da8d452dd64811b603bb1dc0e3f70))
+
+
+### Bug Fixes
+
+* Extract the Windows harness archive without unzip ([#734](https://github.com/launchdarkly/sdk-test-harness/issues/734)) ([813c581](https://github.com/launchdarkly/sdk-test-harness/commit/813c581e4dfe1670559b08bf9c1b8fca63476bb6))
+
 ## [3.2.0-alpha.22](https://github.com/launchdarkly/sdk-test-harness/compare/v3.2.0-alpha.21...v3.2.0-alpha.22) (2026-12-04)
 
 
