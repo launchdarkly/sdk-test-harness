@@ -77,19 +77,20 @@ resolve_version() {
 # Windows runner images. The tar in Git Bash is GNU tar, which cannot read zip files, but Windows
 # itself ships bsdtar as System32\tar.exe (Windows 10 1803 and Server 2019 onward), which can.
 extract_zip() {
+  # Extracts the archive named $2 inside directory $1 into that directory.
   if command -v unzip >/dev/null 2>&1; then
-    unzip "$1" -d "$2"
+    unzip "$1/$2" -d "$1"
     return
   fi
-  WIN_ARCHIVE=$(cygpath -w "$1")
-  WIN_DEST=$(cygpath -w "$2")
+  # tar.exe is given only a relative name, from inside the directory, because it mishandles
+  # non-ASCII command-line paths and /tmp maps into the user's profile, whose name can be one.
   WIN_TAR="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
-  if [ -x "${WIN_TAR}" ]; then
-    "${WIN_TAR}" -xf "${WIN_ARCHIVE}" -C "${WIN_DEST}"
-  else
-    powershell.exe -NoProfile -NonInteractive -Command \
-      "Expand-Archive -Force -LiteralPath '${WIN_ARCHIVE}' -DestinationPath '${WIN_DEST}'"
+  if [ -x "${WIN_TAR}" ] && (cd "$1" && "${WIN_TAR}" -xf "$2"); then
+    return
   fi
+  WIN_DIR=$(cygpath -w "$1")
+  powershell.exe -NoProfile -NonInteractive -Command \
+    "Expand-Archive -Force -LiteralPath '${WIN_DIR}\\$2' -DestinationPath '${WIN_DIR}'"
 }
 
 # The unauthenticated github.com download URL drops the Authorization header when it redirects to
@@ -135,7 +136,7 @@ if [ ! -x "${EXECUTABLE}" ]; then
     -o "${TEMP_DIR}/archive.${EXTENSION}" "${DOWNLOAD_URL}" \
     || { echo "Download failed" >&2; exit 1; }
   if [ "${EXTENSION}" = "zip" ]; then
-    extract_zip "${TEMP_DIR}/archive.${EXTENSION}" "${TEMP_DIR}"
+    extract_zip "${TEMP_DIR}" "archive.${EXTENSION}"
   else
     tar -xf "${TEMP_DIR}/archive.${EXTENSION}" -C "${TEMP_DIR}"
   fi
