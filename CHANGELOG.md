@@ -2,6 +2,13 @@
 
 All notable changes to the project will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [2.49.1](https://github.com/launchdarkly/sdk-test-harness/compare/v2.49.0...v2.49.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* Extract the Windows harness archive without unzip ([#731](https://github.com/launchdarkly/sdk-test-harness/issues/731)) ([282478a](https://github.com/launchdarkly/sdk-test-harness/commit/282478a3153875478d38ec2a92aa003ec5f469bf))
+
 ## [2.49.0](https://github.com/launchdarkly/sdk-test-harness/compare/v2.48.0...v2.49.0) (2026-12-10)
 
 
