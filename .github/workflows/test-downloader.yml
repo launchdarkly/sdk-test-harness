@@ -67,3 +67,13 @@ jobs:
           PARAMS: --help
         # Clear the binary cached by the steps above so this run downloads and extracts again.
         run: rm -rf /tmp/sdk-test-harness_* && cat downloader/run.sh | bash
+
+      - name: Test download from a shell started by PowerShell 7
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: v3
+          PARAMS: --help
+        # Clear the cached binary again, and start bash from pwsh so it inherits pwsh's PSModulePath.
+        run: bash -c 'rm -rf /tmp/sdk-test-harness_* && sh downloader/run.sh'

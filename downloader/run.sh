@@ -119,7 +119,9 @@ if [ ! -x "${EXECUTABLE}" ]; then
     # Expand-Archive. Running it from the download directory keeps the paths relative, so no MSYS
     # path has to be converted to a Windows one. Its stdin is closed because CI pipes this script
     # into the shell, and PowerShell would otherwise read the rest of the script from that pipe.
-    (cd "${TEMP_DIR}" && powershell.exe -NoProfile -NonInteractive -Command \
+    # PSModulePath is dropped because a shell started from PowerShell 7 inherits PowerShell 7's
+    # module path, and Windows PowerShell would then load modules it cannot run.
+    (cd "${TEMP_DIR}" && env -u PSModulePath powershell.exe -NoProfile -NonInteractive -Command \
       "Expand-Archive -Force -Path archive.zip -DestinationPath ." </dev/null)
   else
     tar -xf "${TEMP_DIR}/archive.${EXTENSION}" -C "${TEMP_DIR}"
