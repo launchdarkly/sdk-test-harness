@@ -14,6 +14,9 @@ func doServerSidePollTests(t *ldtest.T) {
 	t.Run("requests", doServerSidePollRequestTests)
 	t.Run("payload", doServerSidePollPayloadTests)
 	t.Run("fdv2 basis", doServerSidePollFDv2BasisTests)
+	t.Run("fdv2 full transfer replaces every data kind", func(t *ldtest.T) {
+		doServerSideFDv2FullTransferTests(t, pollingFullTransfer)
+	})
 	t.Run("interval", func(t *ldtest.T) {
 		doPollIntervalTests(t, WithCredential("my-sdk-key"))
 	})

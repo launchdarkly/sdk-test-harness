@@ -333,6 +333,27 @@ func doFlagChangeListenerDependencyTests(t *ldtest.T) {
 
 		callback.ExpectFlagChangeNotifications(t, depFlagLeaf, depFlagMid, depFlagTop)
 	})
+
+	// A full data set with no items of a kind removes every item of that kind. These cover an empty
+	// kind, which an SDK can skip if it only looks at the kinds the payload contains.
+	t.Run("full data set with no segments notifies the flags that depended on them", func(t *ldtest.T) {
+		f := newDependencyListenerFixture(t)
+		callback := f.listenForFlagChanges(t)
+
+		f.replaceAll(dependencyFlags(), nil)
+
+		callback.ExpectFlagChangeNotifications(t, depFlagSegment, depFlagSegmentPrereq, depFlagNestedSegment)
+	})
+
+	t.Run("full data set with no flags notifies every flag", func(t *ldtest.T) {
+		f := newDependencyListenerFixture(t)
+		callback := f.listenForFlagChanges(t)
+
+		f.replaceAll(nil, dependencySegments())
+
+		callback.ExpectFlagChangeNotifications(t, depFlagTop, depFlagMid, depFlagLeaf, depFlagSegment,
+			depFlagSegmentPrereq, depFlagNestedSegment, depFlagUnrelated)
+	})
 }
 
 // doFlagValueChangeListenerDependencyTests checks that a flag value change listener reports a new
