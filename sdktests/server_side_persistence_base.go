@@ -13,6 +13,7 @@ package sdktests
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -366,6 +367,73 @@ func (s *ServerSidePersistentTests) Run(t *ldtest.T) {
 			s.eventuallyRequireDataStoreInit(t, s.defaultPrefix)
 		})
 
+		// A full data set replaces everything, so a kind with no items in it must end up empty in
+		// the store too. "initializes store when data received" cannot catch an SDK that only
+		// rewrites the kinds that have items: it seeds nothing, and its data always has a flag.
+		s.runWithEmptyStore(t, "full data set without segments clears stored segments", func(t *ldtest.T) {
+			s.seedFlagsAndSegment(t)
+
+			flag := makeFlagToCheckSegmentMatch(fullTransferSegmentFlag, fullTransferSegmentKey,
+				fullTransferNotMatched, fullTransferMatched)
+			sdkData := mockld.NewServerSDKDataBuilder().Flag(flag).Build()
+			_, configurers := s.setupDataSources(t, sdkData)
+			configurers = append(configurers, s.uncachedPersistence())
+
+			_ = NewSDKClient(t, s.baseSDKConfigurationPlus(configurers...)...)
+			s.eventuallyRequireDataStoreInit(t, s.defaultPrefix)
+
+			s.eventuallyValidateFlagData(t, s.defaultPrefix, map[string]m.Matcher{
+				fullTransferSegmentFlag: m.JSONProperty("key").Should(m.Equal(fullTransferSegmentFlag)),
+			})
+			s.eventuallyValidateKindData(t, s.defaultPrefix, "segments", map[string]m.Matcher{})
+		})
+
+		s.runWithEmptyStore(t, "full data set with no items clears every stored kind", func(t *ldtest.T) {
+			s.seedFlagsAndSegment(t)
+
+			_, configurers := s.setupDataSources(t, mockld.NewServerSDKDataBuilder().Build())
+			configurers = append(configurers, s.uncachedPersistence())
+
+			_ = NewSDKClient(t, s.baseSDKConfigurationPlus(configurers...)...)
+			s.eventuallyRequireDataStoreInit(t, s.defaultPrefix)
+
+			s.eventuallyValidateFlagData(t, s.defaultPrefix, map[string]m.Matcher{})
+			s.eventuallyValidateKindData(t, s.defaultPrefix, "segments", map[string]m.Matcher{})
+		})
+
+		// A daemon-mode client has only the store to go on, so a segment the full data set left
+		// behind would go on matching for it.
+		s.runWithEmptyStore(t, "daemon-mode client does not serve a segment a full data set removed", func(t *ldtest.T) {
+			s.seedFlagsAndSegment(t)
+
+			// Version 2 tells the new flag apart from the seeded one, so the test knows when the
+			// data set has reached the store.
+			flag := makeFlagToCheckSegmentMatch(fullTransferSegmentFlag, fullTransferSegmentKey,
+				fullTransferNotMatched, fullTransferMatched)
+			flag.Version = 2
+			sdkData := mockld.NewServerSDKDataBuilder().Flag(flag).Build()
+			_, configurers := s.setupDataSources(t, sdkData)
+			configurers = append(configurers, s.uncachedPersistence())
+
+			_ = NewSDKClient(t, s.baseSDKConfigurationPlus(configurers...)...)
+			s.eventuallyRequireDataStoreInit(t, s.defaultPrefix)
+			s.eventuallyValidateFlagData(t, s.defaultPrefix, map[string]m.Matcher{
+				fullTransferSegmentFlag: m.AllOf(
+					m.JSONProperty("key").Should(m.Equal(fullTransferSegmentFlag)),
+					m.JSONProperty("version").Should(m.Equal(2)),
+				),
+			})
+
+			reader := NewSDKClient(t, s.uncachedDaemonModePersistence())
+			result := reader.EvaluateFlag(t, servicedef.EvaluateFlagParams{
+				FlagKey:      fullTransferSegmentFlag,
+				Context:      o.Some(ldcontext.New(fullTransferContextKey)),
+				ValueType:    servicedef.ValueTypeAny,
+				DefaultValue: ldvalue.String("default"),
+			})
+			m.In(t).Assert(result.Value, m.Equal(fullTransferNotMatched))
+		})
+
 		s.runWithEmptyStore(t, "applies updates to store", func(t *ldtest.T) {
 			persistence := NewPersistence()
 			persistence.SetStore(servicedef.SDKConfigPersistentStore{
@@ -655,14 +723,54 @@ func (s *ServerSidePersistentTests) eventuallyRequireDataStoreInit(t *ldtest.T, 
 
 func (s *ServerSidePersistentTests) eventuallyValidateFlagData(
 	t *ldtest.T, prefix string, matchers map[string]m.Matcher) {
+	s.eventuallyValidateKindData(t, prefix, "features", matchers)
+}
+
+// eventuallyValidateKindData waits for the stored collection of one data kind ("features" or
+// "segments") to hold exactly the keys in matchers, each matching its matcher. An empty matchers
+// map waits for the collection to be empty.
+func (s *ServerSidePersistentTests) eventuallyValidateKindData(
+	t *ldtest.T, prefix, kind string, matchers map[string]m.Matcher) {
 	h.RequireEventually(t, func() bool {
-		data, err := s.persistentStore.GetMap(prefix, "features")
+		data, err := s.persistentStore.GetMap(prefix, kind)
 		if err != nil {
 			return false
 		}
 
 		return validateFlagData(data, matchers)
-	}, time.Second, time.Millisecond*20, "flag data did not match")
+	}, time.Second, time.Millisecond*20, kind+" data did not match")
+}
+
+// uncachedPersistence configures the store with no cache, for a client that also has a data
+// source and so writes what it receives to the store.
+func (s *ServerSidePersistentTests) uncachedPersistence() *Persistence {
+	persistence := NewPersistence()
+	persistence.SetStore(servicedef.SDKConfigPersistentStore{
+		Type: s.persistentStore.Type(),
+		DSN:  s.persistentStore.DSN(),
+	})
+	persistence.SetCache(servicedef.SDKConfigPersistentCache{
+		Mode: servicedef.CacheModeOff,
+	})
+	return persistence
+}
+
+// seedFlagsAndSegment writes flags and a segment to the store without the init key, as a previous
+// SDK run would have left them. The segment includes fullTransferContextKey, and the flag
+// fullTransferSegmentFlag serves "matched" for a context the segment includes.
+func (s *ServerSidePersistentTests) seedFlagsAndSegment(t *ldtest.T) {
+	flag, err := makeFlagToCheckSegmentMatch(fullTransferSegmentFlag, fullTransferSegmentKey,
+		fullTransferNotMatched, fullTransferMatched).MarshalJSON()
+	require.NoError(t, err)
+	segment, err := ldbuilders.NewSegmentBuilder(fullTransferSegmentKey).Version(1).
+		Included(fullTransferContextKey).Build().MarshalJSON()
+	require.NoError(t, err)
+
+	features := maps.Clone(s.initialFlags)
+	features[fullTransferSegmentFlag] = string(flag)
+	require.NoError(t, s.persistentStore.WriteMap(s.defaultPrefix, "features", features))
+	require.NoError(t, s.persistentStore.WriteMap(s.defaultPrefix, "segments",
+		map[string]string{fullTransferSegmentKey: string(segment)}))
 }
 
 func (s *ServerSidePersistentTests) neverValidateFlagData(t *ldtest.T, prefix string, matchers map[string]m.Matcher) {

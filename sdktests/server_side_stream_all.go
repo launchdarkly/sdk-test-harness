@@ -18,6 +18,9 @@ func doServerSideStreamTests(t *ldtest.T) {
 	t.Run("updates", doServerSideStreamUpdateTests)
 	t.Run("retry behavior", doServerSideStreamRetryTests)
 	t.Run("validation", doServerSideStreamValidationTests)
+	t.Run("full data set replaces every data kind", func(t *ldtest.T) {
+		doServerSideFullTransferTests(t, streamingFullTransfer)
+	})
 	t.Run("connection lifecycle", doServerSideStreamConnectionLifecycleTests)
 }
 
