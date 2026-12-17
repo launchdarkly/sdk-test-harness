@@ -19,6 +19,10 @@ func (c CommonStreamingTests) NoSelector(t *ldtest.T) {
 	t.Run("stream initializes", c.NoSelectorStreamInitializes)
 	t.Run("stream reconnects without a basis", c.NoSelectorStreamReconnectsWithoutBasis)
 	t.Run("stream clears a previously held selector", c.NoSelectorStreamClearsPreviouslyHeldSelector)
+	t.Run("stream reconnect drops a basis that an earlier connection sent",
+		c.NoSelectorStreamReconnectDropsPreviouslySentBasis)
+	t.Run("stream reconnect after a polling initializer drops the initializer's basis",
+		c.NoSelectorStreamAfterPollingInitializerDropsBasis)
 	t.Run("polling synchronizer initializes", c.NoSelectorPollingSynchronizerInitializes)
 	t.Run("polling initializer is followed by a synchronizer request without a basis",
 		c.NoSelectorPollingInitializerThenSynchronizerWithoutBasis)
@@ -50,6 +54,54 @@ func (c CommonStreamingTests) NoSelectorStreamClearsPreviouslyHeldSelector(t *ld
 	streaming.RefreshAll()
 	pollUntilFlagValueUpdated(t, client, "flag-key", c.flagEvaluationContext,
 		initialValue, updatedValue, defaultValue)
+	request.Cancel()
+
+	request = validatePayloadReceived(t, streamEndpoint, client, c.flagEvaluationContext, "",
+		map[string]ldvalue.Value{"flag-key": finalValue})
+	requireNoBasisParam(t, request)
+}
+
+// NoSelectorStreamReconnectDropsPreviouslySentBasis differs from
+// NoSelectorStreamClearsPreviouslyHeldSelector in that the selectorless payload arrives on a
+// connection that already sent a basis. An SDK that only adds the basis when it holds a selector,
+// and builds each reconnect URL from the previous one, keeps sending the stale basis.
+func (c CommonStreamingTests) NoSelectorStreamReconnectDropsPreviouslySentBasis(t *ldtest.T) {
+	streamEndpoint, _ := makeSequentialStreamHandler(t,
+		c.makeSDKDataWithFlag(1, initialValue), c.noSelectorData(updatedValue), c.noSelectorData(finalValue))
+	t.Defer(streamEndpoint.Close)
+	client := c.newFDv2SDKClient(t, WithStreamingSynchronizer(reconnectStateTestStreamConfig(streamEndpoint)))
+
+	request := validatePayloadReceived(t, streamEndpoint, client, c.flagEvaluationContext, "",
+		map[string]ldvalue.Value{"flag-key": initialValue})
+	request.Cancel()
+
+	request = validatePayloadReceived(t, streamEndpoint, client, c.flagEvaluationContext, "initial",
+		map[string]ldvalue.Value{"flag-key": updatedValue})
+	request.Cancel()
+
+	request = validatePayloadReceived(t, streamEndpoint, client, c.flagEvaluationContext, "",
+		map[string]ldvalue.Value{"flag-key": finalValue})
+	requireNoBasisParam(t, request)
+}
+
+// NoSelectorStreamAfterPollingInitializerDropsBasis covers the default configuration: the
+// polling initializer gets a selector, so the first stream connection sends a basis, and the
+// stream then serves a payload without a selector, as the Relay Proxy does.
+func (c CommonStreamingTests) NoSelectorStreamAfterPollingInitializerDropsBasis(t *ldtest.T) {
+	dataSystem := NewSDKDataSystemCustom(t, c.noSelectorData(updatedValue),
+		DataSystemOptionPollingInitializer(c.makeSDKDataWithFlag(1, initialValue)),
+		DataSystemOptionStreaming(),
+		DataSystemOptionStreamingInitialRetryDelay(reconnectStateTestDelay))
+	dataSystem.CreateEndpoints()
+	client := c.newFDv2SDKClient(t, dataSystem)
+
+	_, err := dataSystem.Initializers[0].Endpoint().AwaitConnection(time.Second)
+	require.NoError(t, err)
+
+	streamEndpoint := dataSystem.Synchronizers[0].Endpoint()
+	request := validatePayloadReceived(t, streamEndpoint, client, c.flagEvaluationContext, "initial",
+		map[string]ldvalue.Value{"flag-key": updatedValue})
+	dataSystem.Synchronizers[0].streaming.SetInitialData(c.noSelectorData(finalValue))
 	request.Cancel()
 
 	request = validatePayloadReceived(t, streamEndpoint, client, c.flagEvaluationContext, "",
