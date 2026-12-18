@@ -2,6 +2,15 @@
 
 All notable changes to the project will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [2.50.0](https://github.com/launchdarkly/sdk-test-harness/compare/v2.49.1...v2.50.0) (2026-12-18)
+
+
+### Features
+
+* Test that a full data set clears data kinds it has no items for ([#740](https://github.com/launchdarkly/sdk-test-harness/issues/740)) ([3a8e684](https://github.com/launchdarkly/sdk-test-harness/commit/3a8e684a0a7383b74f6257357389c92933749776))
+* Test that events for a flag with no value report the default value ([#742](https://github.com/launchdarkly/sdk-test-harness/issues/742)) ([1657af3](https://github.com/launchdarkly/sdk-test-harness/commit/1657af35d7035f4e8274a2d17b8b90e7f82dcbf1))
+* Test zero-weight rollouts and segment rules on a context kind the context does not have ([#727](https://github.com/launchdarkly/sdk-test-harness/issues/727)) ([e7b30e2](https://github.com/launchdarkly/sdk-test-harness/commit/e7b30e23186509840d34db4e097e98ad682461ea))
+
 ## [2.49.1](https://github.com/launchdarkly/sdk-test-harness/compare/v2.49.0...v2.49.1) (2026-12-14)
 
 
