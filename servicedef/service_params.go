@@ -136,8 +136,9 @@ const (
 
 	// CapabilityPostfork means the test service supports the postfork command. The command makes
 	// the SDK client re-initialize itself as it does in a child process after a fork. With the FDv2
-	// data system, the client keeps the flag data and the selector that it had before the command,
-	// and its synchronizers resume from that selector.
+	// data system, the client in the child keeps the flag data and the selector that the parent
+	// had, and its synchronizers resume from that selector. When the parent has no data with a
+	// selector, the child starts fresh.
 	CapabilityPostfork = "postfork"
 
 	// CapabilityTestDataSource means the SDK can use its test data source as a synchronizer of the

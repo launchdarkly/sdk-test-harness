@@ -309,7 +309,9 @@ The file data source does not request persistence: with a persistent store in re
 
 This means the SDK can re-initialize a client in a child process after a fork, and the test service supports the `postfork` command. Some server-side SDKs provide this operation for web servers that fork worker processes from a parent process (for example, `postfork` in the Ruby and Python SDKs). The test service should fork a real child process for the command, so that only SDKs that support fork have this capability.
 
-With the FDv2 data system, the client must keep the flag data and the selector that it had before the command. It must evaluate with this data at once, it must not run its initializers again, and its synchronizers must send the selector state as the basis of their next request.
+With the FDv2 data system, when the parent has data with a selector, the client in the child must keep the flag data and the selector that the parent had at the time of the fork. It must evaluate with this data at once, it must not run its initializers again, and its synchronizers must send the selector state as the basis of their next request. Changes from a transfer that the parent had not finished (no `payload-transferred` event yet) are not part of the data, and the child must not apply them. When the parent has no data with a selector, the client in the child must start fresh: it must run its initializers and apply their data.
+
+An SDK may also start fresh in other cases where the inherited data could be incomplete or old, for example when the parent was changing its data at the time of the fork, a write to a persistent store failed, the parent client was closed, or LaunchDarkly told the parent to use FDv1. The tests do not cover these cases.
 
 #### Capability `"test-data-source"`
 
@@ -869,7 +871,15 @@ The response should be an empty 2xx response.
 
 If `command` is `"postfork"`, the test service should call the SDK operation that re-initializes the client in a child process after a fork. The test harness only sends this command if the test service has the capability `"postfork"`. The request body has no other properties.
 
-The test service should fork a child process, run the operation on the copy of the client in the child, and send every later command for this client to the child. The client in the parent process keeps running, as it does in the parent process of a web server. When the test harness deletes the client, the test service should close the client in both processes. The response should be an empty 2xx response after the operation returns.
+The test service should fork a child process, run the operation on the copy of the client in the child, and send every later command for this client to the child. The client in the parent process keeps running, as it does in the parent process of a web server, and the tests check that it keeps its connections. When the test harness deletes the client, the test service should close the client in both processes. The response should be an empty 2xx response after the operation returns in the child. If the operation fails, the response should be an error.
+
+The child must not use the copies of the parent's connections:
+
+* It should not serve HTTP. It should get commands from the parent over a private channel, such as a pair of pipes, and send the response of each command back the same way.
+* It should close the copies of the parent's sockets and of the channels to other children. A copy of a server socket can keep a connection of the test harness open after the parent closes it. A copy of the channel to another child can stop that child from seeing that its channel closed.
+* It should exit when its channel to the parent closes, so that it does not outlive the parent.
+
+The test service should also limit the time that it waits for a response from the child, so that a child that hangs makes the test fail instead of stopping the test run.
 
 #### Listener notifications
 
