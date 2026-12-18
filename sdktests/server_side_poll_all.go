@@ -16,6 +16,11 @@ func doServerSidePollTests(t *ldtest.T) {
 	t.Run("retry behavior", doServerSidePollRetryTests)
 	t.Run("repeated polls", doServerSideRepeatedPollTests)
 	t.Run("etag", doServerSidePollETagTests)
+	t.Run("full data set replaces every data kind", func(t *ldtest.T) {
+		// Each test waits for a second poll, which comes no sooner than 30 seconds.
+		t.LongRunning()
+		doServerSideFullTransferTests(t, pollingFullTransfer)
+	})
 }
 
 func doServerSidePollRequestTests(t *ldtest.T) {
