@@ -44,6 +44,9 @@ func doServerSideStreamRequestTests(t *ldtest.T) {
 
 func doServerSideFDv2StreamTests(t *ldtest.T) {
 	NewCommonStreamingTests(t, "doServerSideFDv2StreamTests").FDv2(t)
+	t.Run("full transfer replaces every data kind", func(t *ldtest.T) {
+		doServerSideFDv2FullTransferTests(t, streamingFullTransfer)
+	})
 }
 
 func doServerSideStreamConnectionLifecycleTests(t *ldtest.T) {
