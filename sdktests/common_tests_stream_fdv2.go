@@ -459,6 +459,8 @@ func (c CommonStreamingTests) FDv1FallbackDirective(t *ldtest.T) {
 		c.DirectiveWithoutFDv1ConfiguredHaltsDataSystem)
 	t.Run("directed fallback is terminal and does not revisit FDv2 sources",
 		c.DirectedFallbackIsTerminal)
+	t.Run("directive on polling initializer without synchronizers does not engage FDv1",
+		c.DirectiveOnInitializerWithoutSynchronizersDoesNotEngageFDv1)
 }
 
 // DirectiveOnStreamingErrorEngagesFDv1 verifies Requirement 1.6.1 and 1.6.3 for the
@@ -1342,4 +1344,102 @@ func validatePayloadReceived(t *ldtest.T,
 	}, time.Second, time.Millisecond*20, "failed to evaluate flags to the expected values")
 
 	return request
+}
+
+// DirectiveOnInitializerWithoutSynchronizersDoesNotEngageFDv1 covers a configuration the
+// spec does not address directly: initializers and an FDv1 Fallback Synchronizer are
+// configured, but no FDv2 synchronizer is. The FDv1 Fallback Synchronizer stands in for
+// the FDv2 synchronizers, so with none configured there is nothing to fall back from,
+// and an initializer's directive MUST NOT start it. The directive is tested both on a
+// successful payload, which the SDK must still apply, and on an error response.
+func (c CommonStreamingTests) DirectiveOnInitializerWithoutSynchronizersDoesNotEngageFDv1(t *ldtest.T) {
+	t.Run("payload", func(t *ldtest.T) {
+		var data mockld.FDv2SDKData
+		if c.isClientSide {
+			data = c.fdv2ClientData("xfer-full", "payload-missing", "initial",
+				c.makeClientSideFlag("flag-key", 1, initialValue))
+		} else {
+			data = c.fdv2ServerData("xfer-full", "payload-missing", "initial",
+				c.makeServerSideFlag("flag-key", 1, initialValue))
+		}
+		pollingService := mockld.NewPollingService(data, c.sdkKind, t.DebugLogger()).
+			WithGzipCompression(t.Capabilities().Has(servicedef.CapabilityPollingGzip))
+		client := c.requireFDv1NeverPolledAfterInitializerDirective(t,
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-LD-FD-Fallback", "true")
+				pollingService.ServeHTTP(w, r)
+			}))
+
+		// The initializer's payload is the active data.
+		value := basicEvaluateFlag(t, client, "flag-key", c.flagEvaluationContext, defaultValue)
+		m.In(t).Assert(value, m.JSONEqual(initialValue))
+	})
+
+	t.Run("error", func(t *ldtest.T) {
+		c.requireFDv1NeverPolledAfterInitializerDirective(t, httphelpers.HandlerWithResponse(
+			500, http.Header{"X-LD-FD-Fallback": []string{"true"}}, nil))
+	})
+}
+
+// requireFDv1NeverPolledAfterInitializerDirective starts an SDK whose only FDv2 data source is
+// a polling initializer served by initHandler, with an FDv1 Fallback Synchronizer and no FDv2
+// synchronizer, and fails if the FDv1 endpoint is ever contacted.
+func (c CommonStreamingTests) requireFDv1NeverPolledAfterInitializerDirective(
+	t *ldtest.T, initHandler http.Handler,
+) *SDKClient {
+	initHandler, initChannel := httphelpers.RecordingHandler(initHandler)
+	initEndpoint := requireContext(t).harness.NewMockEndpoint(initHandler, t.DebugLogger(),
+		harness.MockEndpointDescription("polling initializer with FDv1 directive"))
+	t.Defer(initEndpoint.Close)
+
+	// Any request here means the directive started the FDv1 Fallback Synchronizer.
+	fdv1Handler, fdv1Channel := httphelpers.RecordingHandler(
+		httphelpers.HandlerWithResponse(200, http.Header{"Content-Type": []string{"application/json"}},
+			fdv1FallbackBody(t, c, ldvalue.String("value-from-fdv1"))))
+	fdv1Endpoint := requireContext(t).harness.NewMockEndpoint(fdv1Handler, t.DebugLogger(),
+		harness.MockEndpointDescription("FDv1 polling service (must not be contacted)"))
+	t.Defer(fdv1Endpoint.Close)
+
+	client := c.newFDv2SDKClient(t,
+		WithConfig(servicedef.SDKConfigParams{
+			StartWaitTimeMS: o.Some(ldtime.UnixMillisecondTime(5 * time.Second / time.Millisecond)),
+			InitCanFail:     true,
+			DataSystem: o.Some(servicedef.DataSystem{
+				Initializers: []servicedef.DataInitializer{
+					{
+						Polling: o.Some(servicedef.SDKConfigPollingParams{
+							BaseURI: initEndpoint.BaseURL(),
+						}),
+					},
+				},
+				FDv1Fallback: o.Some(servicedef.SDKConfigPollingParams{
+					BaseURI: fdv1Endpoint.BaseURL(),
+				}),
+			}),
+		}),
+		WithServiceEndpoints(servicedef.SDKConfigServiceEndpointsParams{
+			Polling: fdv1Endpoint.BaseURL(),
+		}))
+
+	// The initializer must have run, or the absence of FDv1 traffic would prove nothing.
+	h.RequireEventually(t, func() bool {
+		select {
+		case <-initChannel:
+			return true
+		default:
+			return false
+		}
+	}, time.Second*3, time.Millisecond*10, "polling initializer was never contacted")
+
+	h.RequireNever(t, func() bool {
+		select {
+		case <-fdv1Channel:
+			return true
+		default:
+			return false
+		}
+	}, time.Second, time.Millisecond*10,
+		"FDv1 fallback endpoint was contacted although no FDv2 synchronizer is configured")
+
+	return client
 }
