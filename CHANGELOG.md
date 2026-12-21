@@ -2,6 +2,17 @@
 
 All notable changes to the project will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [3.2.0-alpha.24](https://github.com/launchdarkly/sdk-test-harness/compare/v3.2.0-alpha.23...v3.2.0-alpha.24) (2026-12-21)
+
+
+### Features
+
+* Test that a stream reconnect drops a basis a selectorless payload cleared ([#741](https://github.com/launchdarkly/sdk-test-harness/issues/741)) ([50ca254](https://github.com/launchdarkly/sdk-test-harness/commit/50ca25425769b2cfdc91d08cd2ba01d42d70f843))
+* Test that an FDv2 full transfer clears data kinds it has no items for ([#739](https://github.com/launchdarkly/sdk-test-harness/issues/739)) ([9455615](https://github.com/launchdarkly/sdk-test-harness/commit/945561512026565aaf206fe46e16d5d75ca424a6))
+* Test that an initializer's FDv1 directive is ignored without FDv2 synchronizers ([#744](https://github.com/launchdarkly/sdk-test-harness/issues/744)) ([b5a9d69](https://github.com/launchdarkly/sdk-test-harness/commit/b5a9d691d882ddeb68733ab0371ccd6f9877092f))
+* Test that events for a flag with no value report the default value ([#743](https://github.com/launchdarkly/sdk-test-harness/issues/743)) ([c034451](https://github.com/launchdarkly/sdk-test-harness/commit/c0344519b1849cdadcf1e9bb7d68585fe7f4ee57))
+* Test zero-weight rollouts and segment rules on a context kind the context does not have ([#728](https://github.com/launchdarkly/sdk-test-harness/issues/728)) ([f560d43](https://github.com/launchdarkly/sdk-test-harness/commit/f560d43777ce62f48d4efd4378a4e33755de4868))
+
 ## [3.2.0-alpha.23](https://github.com/launchdarkly/sdk-test-harness/compare/v3.2.0-alpha.22...v3.2.0-alpha.23) (2026-12-14)
 
 
