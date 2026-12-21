@@ -1,7 +1,9 @@
 package sdktests
 
 import (
+	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/launchdarkly/go-test-helpers/v2/httphelpers"
@@ -9,6 +11,7 @@ import (
 	m "github.com/launchdarkly/go-test-helpers/v2/matchers"
 	"github.com/launchdarkly/sdk-test-harness/v3/data"
 	"github.com/launchdarkly/sdk-test-harness/v3/framework/harness"
+	"github.com/launchdarkly/sdk-test-harness/v3/framework/helpers"
 	"github.com/launchdarkly/sdk-test-harness/v3/framework/ldtest"
 	o "github.com/launchdarkly/sdk-test-harness/v3/framework/opt"
 	"github.com/launchdarkly/sdk-test-harness/v3/mockld"
@@ -79,15 +82,17 @@ type experimentExposureSource struct {
 // experimentExposurePath is one way for a flag update to get to the SDK.
 type experimentExposurePath struct {
 	name string
-	// capability is a capability that the path needs in addition to those of the suite. It is
-	// empty if the path needs no other capability.
+	// capability is a capability the path needs beyond the suite's, or empty.
 	capability string
-	// longRunning is true if the path must wait for a second poll request.
+	// longRunning is true if the path can wait for a full poll interval.
 	longRunning bool
+	// skipFDv1FallbackAbovePollInterval is true if the suite skips this path on SDKs that poll
+	// slower than the browser minimum.
+	skipFDv1FallbackAbovePollInterval bool
 	// partial is true if the path delivers the update in an FDv2 partial payload. The SDK can
 	// notify for an object in a partial payload without a comparison to the stored data.
 	partial bool
-	// newSource creates the mock services. The services deliver the updated flag as the update.
+	// newSource creates the mock services that deliver the given flag as their update.
 	newSource func(t *ldtest.T, updated mockld.ClientSDKFlag) experimentExposureSource
 }
 
@@ -97,18 +102,19 @@ func experimentExposurePaths() []experimentExposurePath {
 		{name: "FDv2 stream full payload", newSource: newExperimentExposureStreamSource(true)},
 		{name: "FDv2 polling synchronizer", longRunning: true, newSource: newExperimentExposureFDv2PollSource},
 		{
-			name:        "FDv1 fallback synchronizer",
-			capability:  servicedef.CapabilityFDv1Fallback,
-			longRunning: true,
-			newSource:   newExperimentExposureFDv1PollSource,
+			name:                              "FDv1 fallback synchronizer",
+			capability:                        servicedef.CapabilityFDv1Fallback,
+			longRunning:                       true,
+			skipFDv1FallbackAbovePollInterval: true,
+			newSource:                         newExperimentExposureFDv1PollSource,
 		},
 	}
 }
 
 // doClientSideExperimentExposureTests checks that a client-side SDK notifies its general flag
-// change listener when a flag joins an experiment and the value of the flag does not change.
-// Wrappers evaluate a flag again only after a notification. If the SDK does not notify, the
-// experiment does not get the exposure events of the users that stay on the same variation.
+// change listener when a flag joins an experiment without changing the flag value. Wrappers
+// re-evaluate a flag only after a notification, so a missing notification loses the exposure
+// events of the users that stay on the same variation.
 func doClientSideExperimentExposureTests(t *ldtest.T) {
 	t.RequireCapability(servicedef.CapabilityFlagChangeListeners)
 	t.RequireCapability(servicedef.CapabilityExperimentExposureChange)
@@ -117,6 +123,14 @@ func doClientSideExperimentExposureTests(t *ldtest.T) {
 		t.Run(path.name, func(t *ldtest.T) {
 			if path.capability != "" {
 				t.RequireCapability(path.capability)
+			}
+			if path.skipFDv1FallbackAbovePollInterval {
+				minInterval := NewCommonPollingTests(t, "experimentExposure").pollIntervals(t).Min
+				if experimentExposureShouldSkipFDv1Fallback(minInterval) {
+					t.SkipWithReason(fmt.Sprintf(
+						"minimum poll interval %v exceeds %v for the FDv1 fallback path; the FDv2 polling path still runs",
+						minInterval, experimentExposureKeepBothPollPathsAtOrBelow))
+				}
 			}
 			if path.longRunning {
 				t.LongRunning()
@@ -282,6 +296,63 @@ func newExperimentExposureStreamSource(
 	}
 }
 
+// experimentExposureUpdateGate holds the update back until deliver releases it. The test calls
+// deliver after it registers the flag change listener, so the update cannot reach the SDK before
+// the listener exists. Every response that carries the update is written after the release, even
+// when requests overlap.
+type experimentExposureUpdateGate struct {
+	before      http.Handler
+	update      http.Handler
+	description string
+	release     chan struct{}
+	served      chan struct{}
+	servedOnce  sync.Once
+}
+
+func newExperimentExposureUpdateGate(
+	before http.Handler,
+	update http.Handler,
+	description string,
+) *experimentExposureUpdateGate {
+	return &experimentExposureUpdateGate{
+		before:      before,
+		update:      update,
+		description: description,
+		release:     make(chan struct{}),
+		served:      make(chan struct{}),
+	}
+}
+
+func (g *experimentExposureUpdateGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	select {
+	case <-g.release:
+		g.update.ServeHTTP(w, r)
+		g.servedOnce.Do(func() { close(g.served) })
+	default:
+		g.before.ServeHTTP(w, r)
+	}
+}
+
+// deliver releases the update and waits for the first response that carries it.
+func (g *experimentExposureUpdateGate) deliver(t helpers.TestContext, timeout time.Duration) {
+	t.Helper()
+	close(g.release)
+	helpers.RequireValueWithMessage(t, g.served, timeout,
+		"timed out waiting for the next poll request to %q after update release", g.description)
+}
+
+// experimentExposureKeepBothPollPathsAtOrBelow is the browser minimum poll interval; see
+// pollIntervals. Each polling path can cost one full interval, so the suite keeps both paths only
+// at or below the browser minimum. Revisit the skip if a slower SDK that declares fdv1-fallback
+// adopts this suite.
+const experimentExposureKeepBothPollPathsAtOrBelow = 30 * time.Second
+
+// experimentExposureShouldSkipFDv1Fallback reports whether the minimum interval exceeds the
+// browser minimum.
+func experimentExposureShouldSkipFDv1Fallback(minInterval time.Duration) bool {
+	return minInterval > experimentExposureKeepBothPollPathsAtOrBelow
+}
+
 // experimentExposurePollWait is the longest time to wait for the next poll request when the
 // SDK polls at the given interval.
 func experimentExposurePollWait(interval time.Duration) time.Duration {
@@ -302,20 +373,35 @@ func newExperimentExposureFDv2PollSource(t *ldtest.T, updated mockld.ClientSDKFl
 		),
 		DataSystemOptionInitialConnectionMode("polling"),
 	)
-	dataSystem.CreateEndpoints()
-	synchronizer := dataSystem.Synchronizers[0]
+
+	// Do not call CreateEndpoints here. It would overwrite the gate endpoint below. The
+	// initializer endpoint is created lazily at client creation instead. That path sends no
+	// X-LD-EnvID header, which is safe because this data system sets no environment ID.
+
+	// Synchronizers shares its backing array with the "polling" connection mode, so
+	// buildServiceDefComponents picks up the gate endpoint below and still sends the poll
+	// interval.
+	synchronizer := &dataSystem.Synchronizers[0]
+	if synchronizer.polling == nil {
+		t.Errorf("experiment exposure FDv2 source requires a polling synchronizer")
+		t.FailNow()
+	}
 	update := mockld.FDv2SDKDataFromClientSDKData(experimentExposureData(updated), "xfer-full", "stale", "updated")
+	description := "FDv2 polling synchronizer"
+	gate := newExperimentExposureUpdateGate(
+		synchronizer.polling,
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			synchronizer.polling.SetData(update)
+			synchronizer.polling.ServeHTTP(w, r)
+		}),
+		description,
+	)
+	synchronizer.endpoint = newExperimentExposureEndpoint(t, gate, description)
 
 	return experimentExposureSource{
 		configurers: []SDKConfigurer{dataSystem},
 		deliver: func(t *ldtest.T) {
-			// The first request can come before the test registers the listener, so the test
-			// changes the data only after that request. The SDK gets the update on the first or
-			// the second poll, always after the listener is registered. The second request makes
-			// sure that the update is on its way to the SDK.
-			synchronizer.Endpoint().RequireConnection(t, experimentExposurePollWait(interval))
-			synchronizer.polling.SetData(update)
-			synchronizer.Endpoint().RequireConnection(t, experimentExposurePollWait(interval))
+			gate.deliver(t, experimentExposurePollWait(interval))
 		},
 	}
 }
@@ -328,11 +414,9 @@ func newExperimentExposureEndpoint(t *ldtest.T, handler http.Handler, descriptio
 	return endpoint
 }
 
-// newExperimentExposureFDv1PollSource creates a source that serves the update on the second
-// request to the FDv1 fallback synchronizer. The SDK can send the first FDv1 request before the
-// test registers the listener, so the first response is the flag before the update. The polling
-// initializer serves the flag before the update together with the FDv1 fallback directive, so
-// the SDK does not start the FDv2 synchronizer and polls the FDv1 endpoint.
+// newExperimentExposureFDv1PollSource serves the update from the FDv1 fallback synchronizer. The
+// initializer sends the FDv1 fallback directive, so the SDK polls the FDv1 endpoint instead of
+// starting the FDv2 synchronizer.
 func newExperimentExposureFDv1PollSource(t *ldtest.T, updated mockld.ClientSDKFlag) experimentExposureSource {
 	interval := NewCommonPollingTests(t, "experimentExposure").pollIntervals(t).Min
 	before := experimentExposureData(experimentExposureFlagBefore())
@@ -351,12 +435,13 @@ func newExperimentExposureFDv1PollSource(t *ldtest.T, updated mockld.ClientSDKFl
 		"streaming synchronizer (not used)")
 
 	jsonHeader := http.Header{"Content-Type": []string{"application/json"}}
-	fdv1Endpoint := newExperimentExposureEndpoint(t,
-		httphelpers.SequentialHandler(
-			httphelpers.HandlerWithResponse(http.StatusOK, jsonHeader, before.Serialize()),
-			httphelpers.HandlerWithResponse(http.StatusOK, jsonHeader, experimentExposureData(updated).Serialize()),
-		),
-		"FDv1 fallback polling service")
+	description := "FDv1 fallback polling service"
+	gate := newExperimentExposureUpdateGate(
+		httphelpers.HandlerWithResponse(http.StatusOK, jsonHeader, before.Serialize()),
+		httphelpers.HandlerWithResponse(http.StatusOK, jsonHeader, experimentExposureData(updated).Serialize()),
+		description,
+	)
+	fdv1Endpoint := newExperimentExposureEndpoint(t, gate, description)
 
 	intervalMS := uint64(interval.Milliseconds()) //nolint:gosec // poll intervals are positive
 
@@ -376,8 +461,7 @@ func newExperimentExposureFDv1PollSource(t *ldtest.T, updated mockld.ClientSDKFl
 			}),
 		},
 		deliver: func(t *ldtest.T) {
-			fdv1Endpoint.RequireConnection(t, experimentExposurePollWait(interval))
-			fdv1Endpoint.RequireConnection(t, experimentExposurePollWait(interval))
+			gate.deliver(t, experimentExposurePollWait(interval))
 		},
 	}
 }
