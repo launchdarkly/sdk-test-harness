@@ -377,6 +377,13 @@ func (c *SDKClient) SendCustomEvent(t *ldtest.T, params servicedef.CustomEventPa
 	))
 }
 
+// Postfork tells the test service to re-initialize the SDK client as it does in a child process
+// after a fork. The test harness will only call this method if the test service has the "postfork"
+// capability.
+func (c *SDKClient) Postfork(t *ldtest.T) {
+	require.NoError(t, c.sdkClientEntity.SendCommand(servicedef.CommandPostfork, t.DebugLogger(), nil))
+}
+
 // FlushEvents tells the SDK client to initiate an event flush.
 //
 // Any error from the test service causes the test to terminate immediately.
