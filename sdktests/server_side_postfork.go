@@ -80,12 +80,15 @@ func doServerSidePostforkBeforeInitTest(t *ldtest.T) {
 
 	initEndpoint.RequireConnection(t, time.Second*5)
 	childRequest := streamEndpoint.RequireConnection(t, time.Second*5)
+	// The parent request has no response, so an SDK read timeout closes it at some time. Check it
+	// as soon as the child connects. The steps from the parent request to the end of the check
+	// for more initializer requests take about one second, less than the read timeout of an SDK.
+	requireParentConnected(t, parentRequest, "the parent initializer request")
 	m.In(t).For("basis after postfork").
 		Assert(childRequest.URL.Query().Get("basis"), m.Equal(postforkInitState))
 	requirePostforkValue(t, client, ldvalue.String(postforkInitial), "the child did not apply the initializer data")
 
 	initEndpoint.RequireNoMoreConnections(t, time.Millisecond*500)
-	requireParentConnected(t, parentRequest, "the parent initializer request")
 
 	childStream.PushServerIntent("xfer-changes", "stale")
 	childStream.PushUpdate("flag", postforkFlagKey, 2, makePostforkFlag(2, ldvalue.String(postforkChanged)))
